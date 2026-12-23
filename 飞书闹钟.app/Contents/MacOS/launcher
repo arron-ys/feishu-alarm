@@ -1,0 +1,10 @@
+#!/bin/zsh
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)" || exit 1
+cd "$ROOT" || exit 1
+python_cmd=(/Library/Frameworks/Python.framework/Versions/3.11/bin/python3)
+# Finder may launch a shell-based app under Rosetta on an Apple silicon Mac.
+if [[ "$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null)" == 1 ]]; then
+  python_cmd=(/usr/bin/arch -arm64 "${python_cmd[@]}")
+fi
+"${python_cmd[@]}" "$ROOT/alarm_app/install_background.py"
+exec "${python_cmd[@]}" "$ROOT/alarm_app/gui.py"

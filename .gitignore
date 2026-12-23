@@ -1,0 +1,30 @@
+# 本机闹钟、设置、日志、截图和实验材料
+/data/
+/logs/
+/screen_shot/
+/验证证据/
+/日志/
+/归档/
+/tools/
+
+# 本机凭据和环境
+.env
+.env.*
+!.env.example
+*.pem
+*.p12
+*.key
+adbkey*
+credentials*.json
+secrets*.json
+.venv/
+venv/
+
+# macOS、Python 和编辑器缓存
+.DS_Store
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.idea/
+.vscode/

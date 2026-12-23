@@ -1,0 +1,186 @@
+"""闹钟卡片、页首与设置项。"""
+
+from tkinter import Entry, Frame, Label
+
+from alarm_app.appearance import (
+    ACCENT, BG, CARD, CARD_OFF, DIM, EDGE, EDIT, FIELD, FONT, MUTED, PANEL, RED, TEXT, Surface,
+)
+from alarm_app.store import format_days, format_time
+
+
+class Header(Surface):
+    def __init__(self, parent, skin, settings=False, on_details=None):
+        super().__init__(parent, skin, 87 if settings else 138)
+        self.settings = settings
+        self.state = ("", "", "", "")
+        self.details_visible = False
+        if on_details:
+            self.details = Label(self, text="查看详情", font=(FONT, -12), bg=BG, fg=ACCENT, cursor="hand2",
+                                 highlightthickness=1, highlightbackground=BG, highlightcolor=ACCENT, takefocus=True)
+            for action in ("<ButtonRelease-1>", "<Return>", "<space>"):
+                self.details.bind(action, lambda _: on_details())
+
+    def update_status(self, state, details=False):
+        if state != self.state or details != self.details_visible:
+            self.state = state
+            self.details_visible = details
+            self.redraw()
+
+    def paint(self, w, h):
+        self.photo(0, 0, self.skin.header(w, h))
+        aw, ah, right, top = (141, 86, 15, 1) if self.settings else (174, 106, 8, 5)
+        self.photo(w-right-aw, top, self.skin.ribbon(aw, ah))
+        self.text(22, 39, "设置" if self.settings else "飞书闹钟", 30, bold=True)
+        if self.settings:
+            return
+        upcoming, alarm_name, last, result = self.state
+        self.text(22, 82, "下一响", 12, DIM)
+        time = self.text(84, 82, upcoming, 16, ACCENT, True)
+        right_edge = self.bbox(time)[2]+6
+        if alarm_name:
+            self.text(right_edge, 82, alarm_name, 13, ACCENT, True, limit=max(20, w-aw-right_edge))
+        self.text(22, 107, "当前执行" if result == "执行中" else "上次执行", 12, DIM)
+        reserved = 226 if self.details_visible else 155
+        line = self.text(84, 107, last or "暂无记录", 12, MUTED, limit=max(70, w-reserved))
+        if result:
+            x = self.bbox(line)[2]+7
+            if result == "执行中":
+                bg, fg = "#233653", "#b4dbff"
+            elif result.endswith("失败") or result in ("中断", "未触发", "设备忙", "日志未保存"):
+                bg, fg = "#3b2a3c", "#ffc3cc"
+            else:
+                bg, fg = "#1d3741", "#ade6d5"
+            width = max(36, 12 + self.skin.font(11, False, FONT).measure(result))
+            self.panel(x, 98, width, 18, bg, bg, 5)
+            self.text(x+width/2, 107, result, 11, fg, anchor="center")
+        if self.details_visible:
+            self.create_window(w-22, 107, window=self.details, anchor="e")
+
+
+class AlarmCard(Surface):
+    def __init__(self, parent, skin, alarm, toggle, edit, delete):
+        super().__init__(parent, skin, 104, focusable=True)
+        self.alarm = alarm
+        self.toggle_alarm, self.edit_alarm, self.delete_alarm = toggle, edit, delete
+        self.configure(cursor="hand2")
+        self._pressed = None
+        self.bind("<ButtonPress-1>", self._down)
+        self.bind("<ButtonRelease-1>", self._up)
+        self.bind("<space>", lambda _: self.toggle_alarm(alarm["id"], not alarm["enabled"]))
+        self.bind("<Return>", lambda _: self.edit_alarm(alarm))
+        self.bind("<Delete>", lambda _: self.delete_alarm(alarm))
+        self.bind("<BackSpace>", lambda _: self.delete_alarm(alarm))
+
+    def target(self, x, y):
+        w, h = self.winfo_width(), self.winfo_height()
+        if not (0 <= x < w and 0 <= y < h):
+            return None
+        if x >= w-66 and 10 <= y < 57:
+            return "switch"
+        if x > w-55 and y >= 57:
+            return "delete"
+        if x < w-100 or (w-98 <= x <= w-55 and y >= 57):
+            return "edit"
+        return None
+
+    def _down(self, event):
+        self.focus_set()
+        self._pressed = self.target(event.x, event.y)
+
+    def _up(self, event):
+        action, self._pressed = self._pressed, None
+        if not action or self.target(event.x, event.y) != action:
+            return
+        if action == "switch":
+            self.toggle_alarm(self.alarm["id"], not self.alarm["enabled"])
+        elif action == "edit":
+            self.edit_alarm(self.alarm)
+        else:
+            self.delete_alarm(self.alarm)
+
+    def paint(self, w, h):
+        on = self.alarm["enabled"]
+        self.panel(0, 0, w, h, PANEL if on else CARD_OFF, ACCENT if self.focus_get() == self else EDGE)
+        self.text(17, 38, format_time(self.alarm), 43, TEXT if on else DIM,
+                  family="Helvetica Neue")
+        detail = self.alarm["label"]+"  ·  "+format_days(self.alarm["days"])
+        self.text(17, 76, detail, 13, MUTED, limit=w-120)
+        self.switch(w-55, 24, on)
+        self.text(w-70, 69, "编辑", 12, EDIT, anchor="center")
+        self.text(w-30, 69, "删除", 12, RED, anchor="center")
+
+
+class SwitchControl(Surface):
+    def __init__(self, parent, skin, value, command):
+        super().__init__(parent, skin, 34, bg="#18263d", focusable=True)
+        self.value = value
+        self.command = command
+        self.clickable(self.toggle)
+
+    def toggle(self):
+        self.value = not self.value
+        self.redraw()
+        self.command(self.value)
+
+    def paint(self, w, h):
+        self.switch((w-38)//2, (h-22)//2, self.value)
+        if self.focus_get() == self:
+            self.create_rectangle(1, 1, w-2, h-2, outline=ACCENT)
+
+
+def setting_row(canvas, y, icon, bg, ink, title, description):
+    canvas.panel(16, y-16, 32, 32, bg, bg, 8)
+    canvas.icon(32, y, icon, ink, 18)
+    canvas.text(60, y-8, title, 15, TEXT, True)
+    canvas.text(60, y+12, description, 12, MUTED)
+
+
+class SettingsPanel(Frame):
+    def __init__(self, parent, skin, settings, email_var, debug, mail, save_email):
+        super().__init__(parent, bg=BG, height=205)
+        self.face = SettingsFace(self, skin, 205)
+        self.face.place(x=0, y=0, relwidth=1, relheight=1)
+        self.debug = SwitchControl(self, skin, settings["debug_screenshots"], debug)
+        self.mail = SwitchControl(self, skin, settings["email_enabled"], mail)
+        self.debug.place(relx=1, x=-61, y=17, width=48, height=34)
+        self.mail.place(relx=1, x=-61, y=84, width=48, height=34)
+        self.field_border = Frame(self, bg="#415572")
+        self.field_border.place(x=60, y=154, relwidth=1, width=-76, height=35)
+        field = Frame(self.field_border, bg=FIELD)
+        field.pack(fill="both", expand=True, padx=1, pady=1)
+        self.entry = Entry(field, textvariable=email_var, font=(FONT, -13), bg=FIELD, fg=TEXT,
+                           insertbackground=TEXT, relief="flat", bd=0, highlightthickness=0,
+                           disabledbackground=CARD_OFF, disabledforeground=DIM)
+        self.entry.pack(fill="both", expand=True, padx=8, pady=3)
+        # Aqua can map a previously hidden Entry before its window finishes painting.
+        self.entry.bind("<Map>", lambda _: self.entry.after_idle(self._repaint_entry))
+        self.entry.bind("<Return>", lambda _: save_email())
+        self.entry.bind("<FocusOut>", lambda _: save_email())
+        self.set_email_enabled(settings["email_enabled"])
+
+    def set_email_enabled(self, enabled):
+        self.entry.configure(state="normal" if enabled else "disabled")
+
+    def _repaint_entry(self):
+        if self.entry.winfo_ismapped():
+            self.entry.event_generate("<Expose>")
+
+
+class SettingsFace(Surface):
+    def paint(self, w, h):
+        self.panel(0, 0, w, h)
+        setting_row(self, 34, "debug", "#293b57", "#a7d8ff", "调试", "保存定时运行的调试截图")
+        self.create_line(16, 67, w-16, 67, fill="#3c4b67")
+        setting_row(self, 101, "mail", "#34314c", "#d1c4ff", "邮件验证", "定时运行后发送截图")
+        self.text(60, 141, "收件邮箱", 12, MUTED)
+
+
+class GuideLink(Surface):
+    def __init__(self, parent, skin, command):
+        super().__init__(parent, skin, 67, focusable=True)
+        self.clickable(command)
+
+    def paint(self, w, h):
+        self.panel(0, 0, w, h, border=ACCENT if self.focus_get() == self else EDGE)
+        setting_row(self, h/2, "book", "#213d45", "#a4e6e2", "使用说明", "华为手机：关闭防误触模式")
+        self.icon(w-22, h/2, "chevron", DIM, 14)

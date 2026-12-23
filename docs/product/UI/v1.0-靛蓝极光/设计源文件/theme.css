@@ -1,0 +1,138 @@
+:root {
+  color-scheme: dark;
+  --text: #edf3ff;
+  --muted: #b0c0d6;
+  --dim: #a2b2cb;
+  --titlebar: #141e32;
+  --title-ink: #c1cde0;
+  --title-line: #34435c;
+  --frame: #516078;
+  --accent: #a6e6ff;
+  --accent-soft: #b8c4ff;
+  --card: linear-gradient(118deg,#1b2c48 0%,#16263e 56%,#18263d 100%);
+  --edge: #344764;
+  --inset-line: #3c4b67;
+  --control: #1b2a40;
+  --control-edge: #35465f;
+  --toggle: linear-gradient(100deg,#6881fa,#83c1ff);
+  --toggle-ring: #a9d6ff80;
+  --knob: #f6f9ff;
+  --danger: #f6abb5;
+  --fail-bg: #3b2a3c;
+  --fail-ink: #ffc3cc;
+  --primary-bg: linear-gradient(103deg,#9ae5ff 0%,#a7ccff 47%,#b9b5ff 100%);
+  --primary-ink: #102243;
+  --primary-edge: #cbdaff;
+  --tab-bg: #121c2d;
+  --tab-border: #34415a;
+  --tab-active: #b4dbff;
+  --tab-selected-bg: #233653;
+  --icon-bg: #293b57;
+  --icon-ink: #a7d8ff;
+  --mail-bg: #34314c;
+  --mail-ink: #d1c4ff;
+  --guide-bg: #213d45;
+  --guide-ink: #a4e6e2;
+  --input-bg: #111d31;
+  --input-edge: #415572;
+  --stage: radial-gradient(ellipse at 8% 2%,#344664,transparent 54%),radial-gradient(ellipse at 102% 72%,#313c61,transparent 62%),#121b2d;
+  --surface: radial-gradient(ellipse 270px 168px at 94% 8%,#253755 0%,transparent 92%),linear-gradient(150deg,#131e33 7%,#0e1828 75%,#121b2d);
+  --shadow: 0 12px 30px #060b17a3, inset 0 0 0 .5px #b6d4ff14;
+  --card-shadow: inset 0 1px 0 #e0e9ff09;
+}
+
+body {
+  background: var(--stage);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+.window {
+  border: 1px solid var(--frame);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.titlebar {
+  background: var(--titlebar);
+  color: var(--title-ink);
+  border-bottom-color: var(--title-line);
+  font-weight: 560;
+}
+.page {position: relative; padding: 20px 22px 16px; isolation: isolate;}
+.header-art {
+  position: absolute;
+  z-index: -1;
+  width: 174px;
+  height: 106px;
+  top: 5px;
+  right: 8px;
+  pointer-events: none;
+}
+.settings .header-art {width: 141px; height: 86px; top: 1px; right: 15px;}
+h1 {font-size: 30px; line-height: 38px; font-weight: 680; margin: 0 0 15px;}
+.settings h1 {margin: 0 0 29px;}
+.status {gap: 5px; margin-bottom: 20px;}
+.status-name {font-weight: 500; width: 53px;}
+.upcoming {color: var(--accent); gap: 8px;font-size: 13px;}
+.upcoming strong {font-size: 16px;}
+.fail {color: var(--fail-ink); background: var(--fail-bg);}
+.alarms-list {gap: 11px;}
+.alarm,.settings-card {
+  border: 1px solid var(--edge);
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  border-radius: 13px;
+}
+.alarm {height: 104px; padding: 13px 17px;}
+.time {
+  font: 535 43px/1 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
+  letter-spacing: -1.8px;
+  font-variant-numeric: tabular-nums;
+}
+.rule {margin-top: 8px;}
+.sep {color: var(--dim);}
+.toggle {background: var(--toggle); border-color: var(--toggle-ring); width: 38px; height: 22px;}
+.toggle::after {width: 16px;height: 16px; background: var(--knob);}
+.tools {gap: 14px;}
+.edit {color: var(--accent-soft);}
+.delete {color: var(--danger);}
+.action {
+  background: var(--control);
+  color: var(--text);
+  border-color: var(--control-edge);
+  border-radius: 10px;
+  height: 42px;
+  font-size: 14px;
+}
+.action.primary {
+  background: var(--primary-bg);
+  color: var(--primary-ink);
+  border-color: var(--primary-edge);
+}
+.settings-card {padding: 0 15px;}
+.settings-card+.settings-card {margin-top: 14px;}
+.row {min-height: 67px; gap: 12px;}
+.row+.row {border-color: var(--inset-line);}
+.row-icon {color: var(--icon-ink); background: var(--icon-bg);}
+.row:nth-child(2) .row-icon {color: var(--mail-ink); background: var(--mail-bg);}
+.row-icon.guide {color: var(--guide-ink); background: var(--guide-bg);}
+.row .copy {gap: 3px;}
+.row small {font-size: 12px; line-height: 1.4;}
+.row strong {font-size: 15px;}
+.email {padding: 0 0 15px 44px;gap: 6px;}
+.email input {
+  background: var(--input-bg);
+  border-color: var(--input-edge);
+  color: var(--text);
+  font-size: 13px;
+}
+.tabs {
+  background: var(--tab-bg);
+  border-top-color: var(--tab-border);
+  padding: 5px 22px 6px;
+  gap: 8px;
+}
+.tab {border-radius: 9px;color: var(--muted);}
+[data-page="alarms"] .alarms-tab,[data-page="settings"] .settings-tab {
+  background: var(--tab-selected-bg);
+  color: var(--tab-active);
+}
