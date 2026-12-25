@@ -117,18 +117,24 @@ def compose(summary):
     planned = summary.get("planned_at")
     stamp = planned or summary["requested_at"]
     subject = f"{TITLES[level]}｜飞书闹钟｜{stamp[11:16]} {summary['label']}"
+    schedule = []
+    if summary.get("float_minutes"):
+        schedule.append(f"原定时间：{summary['original_at'][:16]}（±{summary['float_minutes']} 分钟）")
+        schedule.append(f"随机计划：{planned[:19]}")
+    elif planned:
+        schedule.append(f"计划时间：{planned[:19]}")
     if level == "missed":
-        return subject, (f"{stamp[:16]} 的闹钟没有触发记录，原因未确认。\n"
-                         f"发现时间：{summary['requested_at'][:19]}\n没有补跑手机任务，本次无截图。"), []
+        return subject, "\n".join(["没有触发记录，原因未确认。", *schedule,
+                                   f"发现时间：{summary['requested_at'][:19]}", "没有补跑手机任务，本次无截图。"]), []
     opened = steps.get("open", {}).get("status") == "ok"
     lines = ["飞书已确认进入前台。" if opened else "未能确认飞书进入前台。",
              f"有效验证截图：{photos['verified']}/2", "",
              f"{stamp[:10]} · {summary['label']}" + (" · 定时执行" if planned else "")]
-    if planned:
-        lines.append(f"计划时间：{clock(planned)}")
+    lines.extend(schedule)
     lines.append(f"实际触发：{clock(summary['requested_at'])}")
-    if "release" in steps:
-        elapsed = datetime.fromisoformat(steps["release"]["at"]) - datetime.fromisoformat(summary["requested_at"])
+    released = steps.get("release", {}).get("at")
+    if released:
+        elapsed = datetime.fromisoformat(released) - datetime.fromisoformat(summary["requested_at"])
         lines.append(f"操作耗时：{max(0, round(elapsed.total_seconds()))} 秒")
     if opened:
         lines.append(f"飞书打开：{clock(steps['open']['at'])}")

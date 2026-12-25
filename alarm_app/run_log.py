@@ -53,6 +53,7 @@ ERRORS = {
     "shot_decoder": "检查应用依赖是否完整。",
     "mail_recipient_missing": "在设置中填写收件邮箱。",
     "mail_permission": "在 Mac 的自动化设置里检查发信权限。",
+    "mail_attachments": "请在执行详情中查看本次截图，并检查 Mail 草稿中的附件。",
     "mail_unconfirmed": "先查 Mail 的发件箱和已发送邮件，不要直接重复执行。",
     "mail_submit": "检查 Mac 上的 Mail 账户、发件状态及自动化授权。",
     "screen_awake": "检查手机当前屏幕状态。",
@@ -132,7 +133,8 @@ def remember_latest(summary: dict) -> None:
 
 
 class RunLog:
-    def __init__(self, label: str, source: str, *, scheduled_at: datetime | None = None, run_id: str | None = None):
+    def __init__(self, label: str, source: str, *, scheduled_at: datetime | None = None, run_id: str | None = None,
+                 original_at: datetime | None = None, float_minutes: int = 0):
         requested_at = now_text()
         self.run_id = run_id or f"{requested_at[:10]}-{uuid4().hex}"
         self.directory = run_directory(self.run_id)
@@ -140,6 +142,8 @@ class RunLog:
         self.summary = {"schema": 2, "run_id": self.run_id, "label": redact(label), "source": source,
                         "planned_at": scheduled_at.isoformat(sep=" ") if scheduled_at else None,
                         "requested_at": requested_at, "status": "running", "steps": {}}
+        if original_at:
+            self.summary.update(original_at=original_at.isoformat(sep=" "), float_minutes=float_minutes)
         self._owner = None
         self.logging_error = False
         self.duplicate = False

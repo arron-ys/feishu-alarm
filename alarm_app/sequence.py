@@ -44,9 +44,11 @@ class SequenceResult:
 
 
 def run_sequence(wait_seconds: int, alarm_name: str, *, settings=None, wait_for_phone=False,
-                 scheduled_at=None, run_id=None, on_dispatch=None, before_start=None) -> SequenceResult | None:
+                 scheduled_at=None, run_id=None, on_dispatch=None, before_start=None,
+                 original_at=None, float_minutes=0) -> SequenceResult | None:
     source = "scheduled" if scheduled_at else "manual"
-    with RunLog(alarm_name, source, scheduled_at=scheduled_at, run_id=run_id) as journal:
+    with RunLog(alarm_name, source, scheduled_at=scheduled_at, run_id=run_id,
+                original_at=original_at, float_minutes=float_minutes) as journal:
         if journal.duplicate:
             return None
         journal.event("dispatch", "ok", observed="定时触发" if scheduled_at else "用户确认立即执行")
@@ -85,7 +87,7 @@ def execute_on_phone(journal, wait_seconds, alarm_name, settings, wait_for_phone
             return "busy", None
         journal.event("queue", "ok", observed="已取得手机执行权限")
         if before_start and not before_start():
-            journal.event("launch", "skipped", "cancelled", "预约已关闭、删除或改期，未操作手机。")
+            journal.event("launch", "skipped", "cancelled", "预约已变更或当前时间不允许启动，未操作手机。")
             return "cancelled", None
         if os.environ.get("FEISHU_ALARM_DRY_RUN") == "1":
             journal.event("launch", "skipped", observed="测试运行，未启动手机脚本")
@@ -208,7 +210,7 @@ def submit_report(journal, recipient):
         journal.event("mail", "failed", "mail_recipient_missing", "请填写有效的收件邮箱。")
         return False
     subject, body, paths = compose(journal.summary)
-    journal.event("mail", "started", observed=f"正在提交执行报告，附件 {len(paths)} 张。")
+    journal.event("mail", "started", observed=f"正在准备执行报告，计划附图 {len(paths)} 张。")
     args = [str(store.ROOT / "scripts/send-screenshots-mail.sh"), "--report", recipient, subject, body, *paths]
     try:
         result = subprocess.run(args, cwd=store.ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -220,8 +222,16 @@ def submit_report(journal, recipient):
         journal.event("mail", "failed", "mail_submit", f"无法启动 Mail 提交流程。{exc}", exit_code=exc.errno)
         return False
     if result.returncode == 0:
-        journal.event("mail", "submitted", observed="已提交给 Mail，收件未确认。", exit_code=0)
+        if paths and result.stdout.strip() != f"attachments_verified={len(paths)}":
+            journal.event("mail", "failed", "mail_unconfirmed", "缺少匹配的附件核对结果，提交状态未确认，不自动重发。")
+            return False
+        detail = f"已核对 Mail 草稿附件 {len(paths)} 张。" if paths else "纯文字报告。"
+        journal.event("mail", "submitted", observed=detail + "已提交给 Mail，收件未确认。", exit_code=0)
         return True
+    if "-2701" in result.stdout:
+        journal.event("mail", "failed", "mail_attachments", f"Mail 草稿附件未通过核对，预期 {len(paths)} 张，未发送。",
+                      exit_code=result.returncode)
+        return False
     if "-1712" in result.stdout or result.returncode < 0:
         mail_code = "mail_unconfirmed"
     elif "-1743" in result.stdout or "-1744" in result.stdout:

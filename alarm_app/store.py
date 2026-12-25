@@ -3,17 +3,21 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
+import random
 import tempfile
 import uuid
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 HOLD_SECONDS = 30
+FLOAT_MINUTES = (5, 10, 15, 20, 30)
 DATA_DIR = ROOT / "data"
 ALARMS_FILE = DATA_DIR / "alarms.json"
 STATE_FILE = DATA_DIR / "scheduler-state.json"
@@ -164,9 +168,19 @@ def load_latest_result() -> dict[str, Any]:
 
 def default_settings() -> dict[str, Any]:
     return {
+        "float_enabled": True,
+        "float_minutes": FLOAT_MINUTES[0],
         "debug_screenshots": True,
         "email_enabled": False,
         "email_to": "",
+    }
+
+
+def floating_preferences(payload):
+    minutes = payload.get("float_minutes")
+    return {
+        "float_enabled": payload.get("float_enabled") is not False,
+        "float_minutes": minutes if type(minutes) is int and minutes in FLOAT_MINUTES else FLOAT_MINUTES[0],
     }
 
 
@@ -180,6 +194,8 @@ def load_settings() -> dict[str, Any]:
         payload = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return settings
+    if isinstance(payload, dict):
+        settings.update(floating_preferences(payload))
     if isinstance(payload, dict) and "debug_screenshots" in payload:
         settings["debug_screenshots"] = bool(payload["debug_screenshots"])
     if isinstance(payload, dict) and "email_enabled" in payload:
@@ -191,6 +207,7 @@ def load_settings() -> dict[str, Any]:
 
 def save_settings(settings: dict[str, Any]) -> None:
     payload = default_settings()
+    payload.update(floating_preferences(settings))
     payload["debug_screenshots"] = bool(settings.get("debug_screenshots", True))
     payload["email_enabled"] = bool(settings.get("email_enabled", False))
     payload["email_to"] = str(settings.get("email_to") or "").strip()
@@ -218,38 +235,100 @@ def python_weekday_to_alarm_day(weekday: int) -> int:
     return weekday + 1
 
 
-def next_fire_at(alarm: dict[str, Any], now: datetime | None = None) -> datetime | None:
-    if not alarm.get("enabled"):
+@dataclass(frozen=True)
+class Occurrence:
+    alarm: dict
+    original: datetime
+    planned: datetime
+    minutes: int = 0
+
+
+def _draw_offset(lower: int, limit: int) -> int:
+    """Sample eligible seconds uniformly, skipping offsets 0 through 59."""
+    if lower >= 0:
+        return random.randint(max(lower, 60), limit)
+    # Compress the missing minute into a single contiguous draw.
+    offset = random.randint(lower, limit - 60)
+    return offset if offset < 0 else offset + 60
+
+
+def _plan_repeat(alarm, original, now, minutes, cache):
+    # The original local day and time own this occurrence, even across midnight.
+    key = f"{alarm['id']}:{original.isoformat(timespec='minutes')}"
+    saved = cache.get(key)
+    if saved:
+        planned = datetime.fromisoformat(saved["planned"])
+        excluded = minutes and original <= planned < original + timedelta(minutes=1)
+        if planned < now or (saved["minutes"] == minutes and not excluded):
+            return Occurrence(alarm, original, planned, saved["minutes"])
+    elif original < now and minutes:
+        # Upgrades and newly enabled alarms must not replay an earlier appointment.
         return None
+
+    planned = original
+    if minutes:
+        limit = minutes * 60
+        # A new alarm created inside its window may only draw a future second.
+        lower = max(-limit, (now - original) // timedelta(seconds=1) + 1)
+        if lower > limit:
+            return None
+        planned += timedelta(seconds=_draw_offset(lower, limit))
+    if original >= now or saved:
+        cache[key] = {"planned": planned.isoformat(), "minutes": minutes}
+    return Occurrence(alarm, original, planned, minutes)
+
+
+def occurrences(alarms, now, *, since=None):
+    """Share one on-disk draw across the scheduler, UI and device reader."""
+    enabled = [a for a in alarms if a["enabled"]]
+    result = []
+    for alarm in enabled:
+        if not alarm["days"]:
+            stamp = alarm.get("once_at")
+            # Legacy alarms without a date were already enabled at the checkpoint.
+            at = datetime.fromisoformat(stamp) if stamp else once_slot(alarm["hour"], alarm["minute"], since or now)
+            result.append(Occurrence(alarm, at, at))
+    repeating = [a for a in enabled if a["days"]]
+    if not repeating:
+        return result
+
+    ensure_data_dir()
+    path = DATA_DIR / "alarm-plans.json"
+    with (DATA_DIR / "alarm-plans.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        settings = load_settings()
+        minutes = settings["float_minutes"] if settings["float_enabled"] else 0
+        previous = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        cutoff = (now - timedelta(days=9)).isoformat()
+        cache = {k: v for k, v in previous.items() if v["planned"] >= cutoff}
+        first_day = max(-8, ((since or now).date() - now.date()).days - 1)
+        for alarm in repeating:
+            base = now.replace(hour=alarm["hour"], minute=alarm["minute"], second=0, microsecond=0)
+            for offset in range(first_day, 9):
+                original = base + timedelta(days=offset)
+                if original.isoweekday() in alarm["days"]:
+                    plan = _plan_repeat(alarm, original, now, minutes, cache)
+                    if plan:
+                        result.append(plan)
+        if cache != previous:
+            _atomic_write(path, cache)
+    return result
+
+
+def next_occurrence(alarms, now=None):
     now = now or datetime.now()
-    candidate = now.replace(hour=alarm["hour"], minute=alarm["minute"], second=0, microsecond=0)
-    days = alarm.get("days") or []
-    if not days:
-        if alarm.get("once_at"):
-            appointment = datetime.fromisoformat(alarm["once_at"])
-            return appointment if appointment >= now.replace(second=0, microsecond=0) else None
-        return once_slot(alarm["hour"], alarm["minute"], now)
-    for offset in range(0, 8):
-        point = candidate + timedelta(days=offset)
-        if offset == 0 and point <= now:
-            continue
-        if python_weekday_to_alarm_day(point.weekday()) in days:
-            return point
-    return None
+    return min((item for item in occurrences(alarms, now) if item.planned >= now),
+               key=lambda item: item.planned, default=None)
+
+
+def next_fire_at(alarm: dict[str, Any], now: datetime | None = None) -> datetime | None:
+    item = next_occurrence([alarm], now)
+    return item.planned if item else None
 
 
 def next_enabled_alarm(alarms: list[dict[str, Any]], now: datetime | None = None) -> tuple[dict[str, Any], datetime] | None:
-    now = now or datetime.now()
-    upcoming: list[tuple[datetime, dict[str, Any]]] = []
-    for alarm in alarms:
-        fire_at = next_fire_at(alarm, now)
-        if fire_at is not None:
-            upcoming.append((fire_at, alarm))
-    if not upcoming:
-        return None
-    upcoming.sort(key=lambda item: item[0])
-    fire_at, alarm = upcoming[0]
-    return alarm, fire_at
+    item = next_occurrence(alarms, now)
+    return (item.alarm, item.planned) if item else None
 
 
 def clone_alarm(alarm: dict[str, Any]) -> dict[str, Any]:

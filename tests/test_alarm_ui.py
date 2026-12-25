@@ -1,6 +1,7 @@
 """桌面窗口回归。数据固定在临时目录，手机动作使用替身。"""
 
 import fcntl
+import gc
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -12,6 +13,9 @@ from alarm_app import gui, sequence, store
 
 class AlarmWindowTest(unittest.TestCase):
     def setUp(self):
+        # Cleanups run in reverse order. Collect Tk cycles on the main thread
+        # after closing and releasing the window, before another worker starts.
+        self.addCleanup(gc.collect)
         sandbox = tempfile.TemporaryDirectory()
         self.addCleanup(sandbox.cleanup)
         directory = Path(sandbox.name)
@@ -27,6 +31,7 @@ class AlarmWindowTest(unittest.TestCase):
             self.addCleanup(change.stop)
         store.save_settings({"email_to": "alarm@example.com", "email_enabled": True, "debug_screenshots": True})
         self.app = gui.AlarmApp()
+        self.addCleanup(delattr, self, "app")
         self.addCleanup(self.app.close)
         self.app.root.update()
 
@@ -65,7 +70,72 @@ class AlarmWindowTest(unittest.TestCase):
         self.assertEqual(panel.entry.get(), "edited@example.org")
         self.assertEqual(store.load_settings(), {
             "email_to": "edited@example.org", "email_enabled": True, "debug_screenshots": False,
+            "float_enabled": True, "float_minutes": 5,
         })
+
+    def test_tab_round_trips_repaint_nested_widgets(self):
+        app = self.app
+        store.save_alarms([store.default_alarm()])
+        app.refresh(reload=True)
+        app.header.update_status(app.header.state, details=True)
+        app.root.update()
+        card = app.list_frame.winfo_children()[0]
+        targets = {
+            "alarms": (app.header, app.header.details, app.scroller, card, app.add_button, app.run_button),
+            "settings": (app.settings_panel.face, app.settings_panel.entry, app.floating,
+                         app.floating.options[5], app.guide_link),
+            "guide": (app.back_button,),
+        }
+        exposed = set()
+        for widgets in targets.values():
+            for widget in widgets:
+                widget.bind("<Expose>", lambda event: exposed.add(event.widget), add="+")
+        for button, page in ((app.tabs["settings"], "settings"), (app.guide_link, "guide"),
+                             (app.back_button, "settings"), (app.tabs["alarms"], "alarms")) * 2:
+            exposed.clear()
+            button.event_generate("<ButtonPress-1>", x=10, y=10)
+            button.event_generate("<ButtonRelease-1>", x=10, y=10)
+            app.root.update()
+            self.assertEqual(app.page, page)
+            for widget in targets[page]:
+                self.assertTrue(widget.winfo_viewable(), str(widget))
+                self.assertIn(widget, exposed)
+
+    def test_floating_selector_and_preview(self):
+        app = self.app
+        app.root.geometry("400x640")
+        alarm = dict(store.default_alarm(), days=list(range(1, 8)), hour=18, minute=42)
+        store.save_alarms([alarm])
+        app.refresh(reload=True)
+        app.show_page("settings")
+        app.root.update()
+        panel = app.floating
+        self.assertTrue(panel.toggle.value)
+        self.assertEqual(tuple(panel.options), (5, 10, 15, 20, 30))
+        self.assertTrue(panel.options[5].selected)
+        self.assertLessEqual(app.guide_link.winfo_rooty() + app.guide_link.winfo_height(), app.tabbar.winfo_rooty())
+        panel.options[15].event_generate("<ButtonPress-1>", x=5, y=5)
+        panel.options[15].event_generate("<ButtonRelease-1>", x=5, y=5)
+        app.root.update()
+        self.assertEqual(store.load_settings()["float_minutes"], 15)
+        self.assertIn(store.next_enabled_alarm(app.alarms)[1].strftime("%H:%M:%S"), app.header.state[0])
+        app.show_page("alarms")
+        app.root.update()
+        header = app.header
+        items = [item for item in header.find_all() if header.type(item) == "text"]
+        texts = [header.itemcget(item, "text") for item in items]
+        self.assertEqual(texts[:4], ["飞书闹钟", "下一响", header.state[0], "上次执行"])
+        self.assertEqual(header.coords(items[1])[1], header.coords(items[2])[1])
+        app.show_page("settings")
+        app.root.update()
+        panel.toggle.toggle()
+        app.root.update()
+        self.assertFalse(panel.row.winfo_ismapped())
+        self.assertFalse(store.load_settings()["float_enabled"])
+        self.assertTrue(app.header.state[0].endswith(" 18:42"))
+        panel.toggle.toggle()
+        app.root.update()
+        self.assertTrue(panel.options[15].winfo_ismapped())
 
     def test_scroll_keeps_bottom_actions_visible(self):
         app = self.app
@@ -96,7 +166,7 @@ class AlarmWindowTest(unittest.TestCase):
         app = self.app
         store.save_state({"last_result": {"finished_at": "2026-12-22 08:58:00", "label": "早上闹钟", "ok": False}})
         app._refresh_header()
-        self.assertIn("早上闹钟", app.header.state[2])
+        self.assertIn("早上闹钟", app.header.state[1])
         with patch.object(gui.messagebox, "askyesno", return_value=False), patch.object(sequence.subprocess, "Popen") as run:
             app.run_now()
             run.assert_not_called()
@@ -105,13 +175,13 @@ class AlarmWindowTest(unittest.TestCase):
             sequence.subprocess, "Popen"
         ) as run, patch.object(sequence, "read_process", return_value=(0, "")), patch.object(sequence, "submit_report", return_value=True):
             app.run_now()
-            self.assertEqual(app.header.state[2:], ("手动执行", "执行中"))
+            self.assertEqual(app.header.state[1:], ("手动执行", "执行中"))
             self.finish_manual_action().assert_not_called()
             self.assertEqual(run.call_args.args[0], [
                 str(sequence.SEQUENCE_SCRIPT), "--wait", "30", "--alarm-name", "手动执行", "--report-verification",
                 "--debug-shots",
             ])
-        self.assertEqual(app.header.state[3], "失败")  # exit 0 alone proves nothing
+        self.assertEqual(app.header.state[2], "失败")  # exit 0 alone proves nothing
         self.assertTrue(app.header.details_visible)
         app.show_run_details()
         app.root.update()
@@ -122,13 +192,13 @@ class AlarmWindowTest(unittest.TestCase):
         reopened = gui.AlarmApp()
         try:
             reopened.root.update()
-            self.assertEqual(reopened.header.state[2:], app.header.state[2:])
+            self.assertEqual(reopened.header.state[1:], app.header.state[1:])
         finally:
             reopened.close()
         later = (datetime.now() + timedelta(seconds=1)).isoformat(sep=" ")
         store.save_state({"last_result": {"finished_at": later, "label": "新的定时闹钟", "ok": True}})
         app._refresh_header()
-        self.assertIn("新的定时闹钟", app.header.state[2])
+        self.assertIn("新的定时闹钟", app.header.state[1])
 
     def test_manual_action_reports_verification_failure(self):
         store.save_settings({"email_to": "alarm@example.com", "email_enabled": True, "debug_screenshots": False})
@@ -142,7 +212,7 @@ class AlarmWindowTest(unittest.TestCase):
             self.assertIn("--debug-shots", run.call_args.args[0])
             self.assertNotIn("--send-mail", run.call_args.args[0])
             self.assertNotIn("alarm@example.com", run.call_args.args[0])
-        self.assertEqual(self.app.header.state[3], "发信失败")
+        self.assertEqual(self.app.header.state[2], "发信失败")
         self.assertTrue(store.load_latest_result()["ok"])
 
     def test_manual_action_does_not_overlap_existing_run(self):

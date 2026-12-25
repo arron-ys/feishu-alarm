@@ -129,6 +129,15 @@ if [[ "$CASE" == mail_timeout ]]; then
   echo 'AppleEvent timed out (-1712)' >&2
   exit 7
 fi
+if [[ "$CASE" == missing_attachments ]]; then
+  echo 'Mail 草稿附件未通过核对 (-2701)' >&2
+  exit 1
+fi
+if [[ "$CASE" == wrong_count ]]; then
+  echo 'attachments_verified=1'
+  exit 0
+fi
+echo "attachments_verified=$#"
 exit 0
 '''
 
@@ -356,12 +365,28 @@ with run_log.RunLog('测试闹钟', 'manual') as record:
         self.assertEqual(summary["status"], "ok")
         self.assertEqual(summary["steps"]["mail"]["status"], "submitted")
         self.assertIn("收件未确认", summary["steps"]["mail"]["observed"])
+        self.assertIn("已核对 Mail 草稿附件 2 张", summary["steps"]["mail"]["observed"])
         self.assertEqual(summary["report_attachments"], ["shot_early", "shot_late"])
         self.assertIn("两次独立截图的画面相同", (self.root / "report").read_text())
         self.assertEqual((self.root / "mail_called").read_text(), "submitted\n")
         release = next(i for i, e in enumerate(events) if e["step"] == "release")
         mail = next(i for i, e in enumerate(events) if e["step"] == "mail")
         self.assertLess(release, mail)
+
+    def test_mail_missing_attachments_does_not_claim_success_or_resend(self):
+        summary, _ = self.run_case("missing_attachments", email=True)
+        self.assertEqual(summary["status"], "verification_failed")
+        self.assertEqual(summary["steps"]["mail"]["code"], "mail_attachments")
+        self.assertEqual(summary["captures"]["verified"], 2)
+        self.assertEqual(summary["phone_status"], "ok")
+        self.assertEqual((self.root / "mail_called").read_text(), "submitted\n")
+
+    def test_mail_wrong_count_remains_unconfirmed(self):
+        summary, _ = self.run_case("wrong_count", email=True)
+        self.assertEqual(summary["status"], "verification_failed")
+        self.assertEqual(summary["steps"]["mail"]["code"], "mail_unconfirmed")
+        self.assertEqual(summary["outcomes"]["mail"], "unknown")
+        self.assertEqual((self.root / "mail_called").read_text(), "submitted\n")
 
     def test_mail_timeout_does_not_resend(self):
         summary, _ = self.run_case("mail_timeout", email=True)

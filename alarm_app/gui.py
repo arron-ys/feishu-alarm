@@ -25,9 +25,9 @@ from alarm_app.sequence import run_sequence
 from alarm_app.report import artifact_path
 from alarm_app.store import (
     DAY_LABELS, HOLD_SECONDS, once_slot, clone_alarm, default_alarm, format_days, format_time,
-    load_alarms, load_latest_result, load_settings, next_enabled_alarm, save_alarms, save_manual_result, save_settings,
+    load_alarms, load_latest_result, load_settings, next_occurrence, save_alarms, save_manual_result, save_settings,
 )
-from alarm_app.views import AlarmCard, GuideLink, Header, SettingsPanel
+from alarm_app.views import AlarmCard, FloatingPanel, GuideLink, Header, SettingsPanel
 
 
 class AlarmApp:
@@ -56,6 +56,10 @@ class AlarmApp:
         self._manual_busy = False
         self._detail_run_id = None
         self._messages = queue.SimpleQueue()
+        if self.root.tk.call("tk", "windowingsystem") == "aqua":
+            # Aqua can remap an unchanged page without exposing its children.
+            # Canvas window items (cards, details) map later than their parent.
+            self.root.bind("<Map>", self._on_map, add="+")
         self._build()
         self.refresh()
         self.show_page("alarms")
@@ -104,6 +108,8 @@ class AlarmApp:
                                             self.set_debug_screenshots, self.set_email_enabled,
                                             self.save_email_address)
         self.settings_panel.pack(fill="x", padx=22)
+        self.floating = FloatingPanel(settings, self.skin, self.settings, self.set_floating)
+        self.floating.pack(fill="x", padx=22, pady=(14, 0))
         self.guide_link = GuideLink(settings, self.skin, lambda: self.show_page("guide"))
         self.guide_link.pack(fill="x", padx=22, pady=(14, 0))
 
@@ -126,6 +132,15 @@ class AlarmApp:
             Label(instructions, text=text, justify="left", wraplength=310, anchor="w", bg=CARD, fg=color,
                   font=(FONT, -size, "bold" if bold else "normal")).pack(anchor="w", pady=4)
         self.root.bind("<Escape>", lambda _: self.show_page("settings") if self.page == "guide" else None)
+
+    def _on_map(self, event):
+        widget = event.widget
+
+        def repaint():
+            if widget.winfo_exists() and widget.winfo_ismapped():
+                widget.event_generate("<Expose>", width=widget.winfo_width(), height=widget.winfo_height())
+
+        self.root.after_idle(repaint)
 
     def show_page(self, key):
         if self.page == key:
@@ -172,15 +187,16 @@ class AlarmApp:
         self._refresh_header()
 
     def _refresh_header(self):
-        upcoming = next_enabled_alarm(self.alarms)
-        heading, name = "暂无已启用的闹钟", ""
+        now = datetime.now()
+        upcoming = next_occurrence(self.alarms, now)
+        heading = "暂无已启用的闹钟"
         if upcoming:
-            alarm, when = upcoming
-            date = "今天" if when.date() == datetime.now().date() else when.strftime("%m月%d日")
-            heading, name = date+" "+format_time(alarm), alarm["label"]
+            when = upcoming.planned
+            date = "今天" if when.date() == now.date() else when.strftime("%m月%d日")
+            heading = date + " " + when.strftime("%H:%M:%S" if upcoming.minutes else "%H:%M")
         if self._manual_busy:
             self._detail_run_id = None
-            self.header.update_status((heading, name, "手动执行", "执行中"))
+            self.header.update_status((heading, "手动执行", "执行中"))
             return
         last = load_latest_result()
         journal = latest_summary()
@@ -208,7 +224,7 @@ class AlarmApp:
                 result = {"recovered": "已恢复", "partial": "部分异常"}.get(last.get("report_level"), result)
             if last.get("logging_error"):
                 result = "日志未保存"
-        self.header.update_status((heading, name, label, result), details=bool(self._detail_run_id))
+        self.header.update_status((heading, label, result), details=bool(self._detail_run_id))
 
     def show_run_details(self):
         run_id = self._detail_run_id
@@ -237,7 +253,10 @@ class AlarmApp:
                     padx=12, pady=12, yscrollcommand=scroll.set)
         body.pack(fill="both", expand=True)
         scroll.configure(command=body.yview)
-        for title, key in (("计划时间", "planned_at"), ("触发记录", "requested_at"), ("结束时间", "finished_at")):
+        if summary.get("float_minutes"):
+            body.insert("end", f"原定时间  {summary['original_at']}（±{summary['float_minutes']} 分钟）\n")
+        plan_label = "随机计划" if summary.get("float_minutes") else "计划时间"
+        for title, key in ((plan_label, "planned_at"), ("触发记录", "requested_at"), ("结束时间", "finished_at")):
             if summary.get(key) and (key != "requested_at" or summary["status"] != "missed"):
                 value = datetime.fromisoformat(summary[key]).strftime("%Y-%m-%d %H:%M:%S")
                 body.insert("end", f"{title}  {value}\n")
@@ -310,6 +329,11 @@ class AlarmApp:
         else:
             self._refresh_header()
         self._tick_after = self.root.after(1000, self._tick_ui)
+
+    def set_floating(self, enabled, minutes):
+        self.settings.update(float_enabled=enabled, float_minutes=minutes)
+        save_settings(self.settings)
+        self._refresh_header()
 
     def set_debug_screenshots(self, enabled):
         self.settings["debug_screenshots"] = enabled
@@ -410,14 +434,17 @@ class AlarmApp:
 
         def update_hint(*_):
             if selected_days:
-                repeat_hint.set(format_days(sorted(selected_days)))
+                hint = format_days(sorted(selected_days))
+                if self.settings["float_enabled"]:
+                    hint += f" · 浮动 ±{self.settings['float_minutes']} 分钟"
+                repeat_hint.set(hint)
                 return
             try:
                 h, m = int(hour_var.get()), int(minute_var.get())
                 point = once_slot(h, m)
                 if (h, m) == (alarm["hour"], alarm["minute"]) and alarm.get("once_at"):
                     point = datetime.fromisoformat(alarm["once_at"])
-                repeat_hint.set(f"仅一次 · {point:%Y-%m-%d %H:%M}")
+                repeat_hint.set(f"仅一次 · {point:%Y-%m-%d %H:%M} · 不浮动")
             except ValueError:
                 repeat_hint.set("仅一次")
 

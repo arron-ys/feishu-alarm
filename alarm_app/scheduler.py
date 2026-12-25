@@ -20,7 +20,7 @@ from alarm_app.store import (  # noqa: E402
     format_time,
     load_alarms,
     load_state,
-    python_weekday_to_alarm_day,
+    occurrences,
     save_alarms,
     save_state,
 )
@@ -65,26 +65,16 @@ def fire_key(alarm_id: str, now: datetime) -> str:
     return f"{alarm_id}:{now.strftime('%Y-%m-%d:%H:%M')}"
 
 
-def due_alarms(now: datetime, alarms: list[dict]) -> list[dict]:
-    today = python_weekday_to_alarm_day(now.weekday())
-    due = []
-    for alarm in alarms:
-        if not alarm["enabled"]:
-            continue
-        if alarm["hour"] != now.hour or alarm["minute"] != now.minute:
-            continue
-        days = alarm["days"]
-        if not days and alarm.get("once_at") and alarm["once_at"] != now.isoformat(timespec="minutes"):
-            continue
-        if days and today not in days:
-            continue
-        due.append(alarm)
-    return due
-
-
 def is_current(expected, slot):
-    return any(a["id"] == expected["id"] and a["days"] == expected["days"]
-               for a in due_alarms(slot, load_alarms()))
+    for alarm in load_alarms():
+        if alarm["id"] != expected["id"] or not alarm["enabled"] or alarm["days"] != expected["days"]:
+            continue
+        if (alarm["hour"], alarm["minute"]) != (slot.hour, slot.minute):
+            return False
+        if alarm["days"]:
+            return slot.isoweekday() in alarm["days"]
+        return alarm.get("once_at") == slot.isoformat(timespec="minutes")
+    return False
 
 
 def finish_once(expected, outcome):
@@ -117,84 +107,112 @@ def subscribed_slots(alarms):
     return {alarm["id"]: [alarm["hour"], alarm["minute"], alarm["days"]] for alarm in alarms if alarm["enabled"]}
 
 
-def record_missed(state, now, alarms):
-    observation = state.get("observed_schedule") or {}
+def checkpoint(state):
     try:
-        previous = datetime.fromisoformat(observation["checked_at"])
+        return datetime.fromisoformat(state["observed_schedule"]["checked_at"])
     except (KeyError, TypeError, ValueError):
-        return
-    start = max(previous.replace(second=0, microsecond=0), now.replace(second=0, microsecond=0) - timedelta(days=7))
-    stop = now.replace(second=0, microsecond=0)
-    if start >= stop:
-        return
+        return None
 
+
+def expires(plan):
+    if not plan.minutes:
+        return plan.planned + timedelta(minutes=1)
+    # An early draw must expire before the original minute starts.
+    deadline = plan.original + timedelta(minutes=plan.minutes, seconds=1)
+    if plan.planned < plan.original + timedelta(minutes=1):
+        deadline = plan.original
+    return min(plan.planned + timedelta(seconds=CHECK_SECONDS + 1), deadline)
+
+
+def can_start(plan):
+    if not is_current(plan.alarm, plan.original):
+        return False
+    # The phone lock may have become available inside the excluded minute.
+    if plan.minutes and plan.original <= datetime.now() < plan.original + timedelta(minutes=1):
+        log(f"跳过原定分钟内的启动: 计划={plan.planned} 原定={plan.original}")
+        return False
+    return True
+
+
+def record_missed(state, now, alarms, plans=None):
+    previous = checkpoint(state)
+    if not previous:
+        return
+    start = max(previous - timedelta(minutes=1), now - timedelta(days=7))
+    if plans is None:
+        plans = occurrences(alarms, now, since=start)
     slots = subscribed_slots(alarms)
-    for alarm in alarms:
-        alarm_id = alarm["id"]
-        if alarm.get("once_at"):
-            continue  # handled by expire_once even without a previous checkpoint
-        if alarm_id not in slots or slots[alarm_id] != observation.get("slots", {}).get(alarm_id):
+    observed = state["observed_schedule"].get("slots", {})
+    for plan in plans:
+        alarm = plan.alarm
+        if alarm.get("once_at") or plan.planned < start:
             continue
-        slot = start.replace(hour=alarm["hour"], minute=alarm["minute"], second=0, microsecond=0)
-        if slot < start:
-            slot += timedelta(days=1)
-        while slot < stop:
-            days = alarm["days"]
-            if not days or python_weekday_to_alarm_day(slot.weekday()) in days:
-                mark_untriggered(state, alarm, slot, previous, now)
-            slot += timedelta(days=1)
+        if not previous < expires(plan) <= now:
+            continue
+        if slots.get(alarm["id"]) != observed.get(alarm["id"]):
+            continue
+        mark_untriggered(state, alarm, plan.original, previous, now, plan.planned, plan.minutes)
 
 
-def mark_untriggered(state, alarm, slot, previous, now):
+def mark_untriggered(state, alarm, slot, previous, now, planned=None, minutes=0):
+    planned = planned or slot
     run_id = scheduled_id(alarm["id"], slot)
     # Keep legacy scheduler records authoritative where present after upgrade.
     if fire_key(alarm["id"], slot) in state.get("fired", {}) or read_summary(run_id):
         return
-    with RunLog(alarm["label"], "scheduled", scheduled_at=slot, run_id=run_id) as journal:
+    with RunLog(alarm["label"], "scheduled", scheduled_at=planned, run_id=run_id,
+                original_at=slot, float_minutes=minutes) as journal:
         if journal.duplicate:
             return
         journal.event("dispatch", "missed", "missed",
                       f"没有该时刻的触发记录。上次调度检查 {previous}，本次检查 {now}。原因未确认。",
-                      "在计划分钟内触发")
+                      "按计划时间触发")
         if os.environ.get("FEISHU_ALARM_DRY_RUN") != "1":
             settings = load_settings()
             journal.summary.update(email_enabled=settings["email_enabled"])
             finish_verification(journal, alarm["label"], settings, "missed", None)
         journal.finish("missed")
         status = "诊断日志未保存" if journal.logging_error else "未触发，原因未确认"
-        log(f"{status}: {slot} {alarm['label']} run_id={run_id}")
+        log(f"{status}: {planned} 原定={slot} {alarm['label']} run_id={run_id}")
 
 
-def tick() -> None:
+def tick() -> datetime | None:
     now = datetime.now()
     state = load_state()
     alarms = load_alarms()
     expire_once(state, alarms, now)
-    record_missed(state, now, alarms)
+    plans = occurrences(alarms, now, since=checkpoint(state))
+    record_missed(state, now, alarms, plans)
     state["observed_schedule"] = {"checked_at": now.isoformat(sep=" "), "slots": subscribed_slots(alarms)}
     try:
         save_state(state)
     except OSError as exc:
         log(f"排程检查点未保存: {exc}")
     fired = state.get("fired") or {}
-    # 只保留当天记录，避免文件无限增大。
-    today_prefix = now.strftime("%Y-%m-%d")
-    fired = {key: value for key, value in fired.items() if today_prefix in key}
-
-    for alarm in due_alarms(now, alarms):
-        key = fire_key(alarm["id"], now)
-        if key in fired or not is_current(alarm, now):
+    # An original day can fire on either side of midnight.
+    days = {(now + timedelta(days=n)).date().isoformat() for n in (-1, 0, 1)}
+    fired = {key: value for key, value in fired.items() if any(day in key for day in days)}
+    upcoming = None
+    for plan in sorted(plans, key=lambda p: p.planned):
+        if plan.planned > now:
+            upcoming = plan.planned
+            break
+        if now >= expires(plan):
             continue
-        slot = now.replace(second=0, microsecond=0)
+        alarm, slot = plan.alarm, plan.original
+        key = fire_key(alarm["id"], slot)
+        if key in fired or not can_start(plan):
+            continue
         run_id = scheduled_id(alarm["id"], slot)
         existing = read_summary(run_id)
         if existing:
             if existing["status"] != "running":
                 finish_once(alarm, existing["status"])
             continue
-        result = run_sequence(HOLD_SECONDS, alarm["label"], wait_for_phone=True, scheduled_at=slot, run_id=run_id,
-                              before_start=lambda: is_current(alarm, slot),
-                              on_dispatch=lambda key: log(f"到点执行: {slot} {alarm['label']} run_id={key}"))
+        result = run_sequence(HOLD_SECONDS, alarm["label"], wait_for_phone=True, scheduled_at=plan.planned,
+                              original_at=slot, float_minutes=plan.minutes, run_id=run_id,
+                              before_start=lambda: can_start(plan),
+                              on_dispatch=lambda key: log(f"到点执行: {plan.planned} 原定={slot} {alarm['label']} run_id={key}"))
         if result is None:
             continue
         finish_once(alarm, "ok" if result.ok else "failed")
@@ -217,6 +235,7 @@ def tick() -> None:
 
     state["fired"] = fired
     save_state(state)
+    return upcoming
 
 
 def main() -> int:
@@ -236,10 +255,14 @@ def main() -> int:
                     log(f"恢复运行记录失败: {exc}")
                 next_recovery = time.monotonic() + 30
             try:
-                tick()
+                upcoming = tick()
             except Exception as exc:  # noqa: BLE001
                 log(f"检查闹钟时出错: {exc}")
-            time.sleep(CHECK_SECONDS)
+                upcoming = None
+            delay = CHECK_SECONDS
+            if upcoming:
+                delay = min(delay, max(0, (upcoming - datetime.now()).total_seconds()))
+            time.sleep(delay)
     finally:
         if PID_FILE.exists() and PID_FILE.read_text(encoding="utf-8").strip() == str(os.getpid()):
             PID_FILE.unlink()

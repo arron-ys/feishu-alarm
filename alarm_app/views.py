@@ -5,14 +5,14 @@ from tkinter import Entry, Frame, Label
 from alarm_app.appearance import (
     ACCENT, BG, CARD, CARD_OFF, DIM, EDGE, EDIT, FIELD, FONT, MUTED, PANEL, RED, TEXT, Surface,
 )
-from alarm_app.store import format_days, format_time
+from alarm_app.store import FLOAT_MINUTES, format_days, format_time
 
 
 class Header(Surface):
     def __init__(self, parent, skin, settings=False, on_details=None):
         super().__init__(parent, skin, 87 if settings else 138)
         self.settings = settings
-        self.state = ("", "", "", "")
+        self.state = ("", "", "")
         self.details_visible = False
         if on_details:
             self.details = Label(self, text="查看详情", font=(FONT, -12), bg=BG, fg=ACCENT, cursor="hand2",
@@ -33,15 +33,13 @@ class Header(Surface):
         self.text(22, 39, "设置" if self.settings else "飞书闹钟", 30, bold=True)
         if self.settings:
             return
-        upcoming, alarm_name, last, result = self.state
-        self.text(22, 82, "下一响", 12, DIM)
-        time = self.text(84, 82, upcoming, 16, ACCENT, True)
-        right_edge = self.bbox(time)[2]+6
-        if alarm_name:
-            self.text(right_edge, 82, alarm_name, 13, ACCENT, True, limit=max(20, w-aw-right_edge))
-        self.text(22, 107, "当前执行" if result == "执行中" else "上次执行", 12, DIM)
+        upcoming, last, result = self.state
+        self.text(22, 80, "下一响", 12, DIM)
+        self.text(84, 80, upcoming, 16, ACCENT, True)
+        y = 109
+        self.text(22, y, "当前执行" if result == "执行中" else "上次执行", 12, DIM)
         reserved = 226 if self.details_visible else 155
-        line = self.text(84, 107, last or "暂无记录", 12, MUTED, limit=max(70, w-reserved))
+        line = self.text(84, y, last or "暂无记录", 12, MUTED, limit=max(70, w-reserved))
         if result:
             x = self.bbox(line)[2]+7
             if result == "执行中":
@@ -53,10 +51,10 @@ class Header(Surface):
             else:
                 bg, fg = "#1d3741", "#ade6d5"
             width = max(36, 12 + self.skin.font(11, False, FONT).measure(result))
-            self.panel(x, 98, width, 18, bg, bg, 5)
-            self.text(x+width/2, 107, result, 11, fg, anchor="center")
+            self.panel(x, y-9, width, 18, bg, bg, 5)
+            self.text(x+width/2, y, result, 11, fg, anchor="center")
         if self.details_visible:
-            self.create_window(w-22, 107, window=self.details, anchor="e")
+            self.create_window(w-22, y, window=self.details, anchor="e")
 
 
 class AlarmCard(Surface):
@@ -160,18 +158,12 @@ class SettingsPanel(Frame):
                            insertbackground=TEXT, relief="flat", bd=0, highlightthickness=0,
                            disabledbackground=CARD_OFF, disabledforeground=DIM)
         self.entry.pack(fill="both", expand=True, padx=8, pady=3)
-        # Aqua can map a previously hidden Entry before its window finishes painting.
-        self.entry.bind("<Map>", lambda _: self.entry.after_idle(self._repaint_entry))
         self.entry.bind("<Return>", lambda _: save_email())
         self.entry.bind("<FocusOut>", lambda _: save_email())
         self.set_email_enabled(settings["email_enabled"])
 
     def set_email_enabled(self, enabled):
         self.entry.configure(state="normal" if enabled else "disabled")
-
-    def _repaint_entry(self):
-        if self.entry.winfo_ismapped():
-            self.entry.event_generate("<Expose>")
 
 
 class SettingsFace(Surface):
@@ -181,6 +173,64 @@ class SettingsFace(Surface):
         self.create_line(16, 67, w-16, 67, fill="#3c4b67")
         setting_row(self, 101, "mail", "#34314c", "#d1c4ff", "执行报告", "邮件含截图，异常时附现场画面")
         self.text(60, 141, "收件邮箱", 12, MUTED)
+
+
+class RangeChoice(Surface):
+    def __init__(self, parent, skin, minutes, choose):
+        super().__init__(parent, skin, 32, bg="#18263d", focusable=True)
+        self.minutes = minutes
+        self.selected = False
+        self.clickable(lambda: choose(minutes))
+
+    def paint(self, w, h):
+        fill = "#274963" if self.selected else FIELD
+        border = ACCENT if self.selected or self.focus_get() == self else EDGE
+        self.panel(0, 0, w, h, fill, border, 8)
+        self.text(w/2, h/2, f"±{self.minutes}", 13, ACCENT if self.selected else MUTED,
+                  self.selected, anchor="center")
+
+
+class FloatingPanel(Surface):
+    def __init__(self, parent, skin, settings, on_change):
+        super().__init__(parent, skin, 145)
+        self.minutes = settings["float_minutes"]
+        self.on_change = on_change
+        self.toggle = SwitchControl(self, skin, settings["float_enabled"], self.changed)
+        self.toggle.place(relx=1, x=-61, y=15, width=48, height=34)
+        self.row = Frame(self, bg="#18263d")
+        self.options = {}
+        for minutes in FLOAT_MINUTES:
+            option = RangeChoice(self.row, skin, minutes, self.select)
+            option.pack(side="left", expand=True, fill="x", padx=3)
+            self.options[minutes] = option
+        self.refresh()
+
+    def select(self, minutes):
+        if self.toggle.value and minutes != self.minutes:
+            self.minutes = minutes
+            self.changed(True)
+
+    def changed(self, enabled):
+        self.on_change(enabled, self.minutes)
+        self.refresh()
+
+    def refresh(self):
+        if self.toggle.value:
+            self.row.place(x=13, y=84, relwidth=1, width=-26, height=32)
+        else:
+            self.row.place_forget()
+        self.configure(height=145 if self.toggle.value else 91)
+        for minutes, option in self.options.items():
+            option.selected = minutes == self.minutes
+            option.redraw()
+        self.redraw()
+
+    def paint(self, w, h):
+        self.panel(0, 0, w, h)
+        setting_row(self, 32, "clock", "#243a54", ACCENT, "随机时间浮动", "仅限重复闹钟，跳过原定的整分钟")
+        if self.toggle.value:
+            self.text(16, 68, "浮动范围（分钟）", 12, MUTED)
+        self.text(16, h-15 if self.toggle.value else h-23, "一次性闹钟按原定时间响，手动执行立即开始。", 12, MUTED)
 
 
 class GuideLink(Surface):
