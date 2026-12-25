@@ -16,8 +16,14 @@ from alarm_app import store
 
 STEPS = {
     "dispatch": "任务触发", "queue": "等待手机", "launch": "启动脚本", "device": "检查 ADB",
-    "wake": "亮屏", "open": "打开飞书", "wait": "等待", "shot_early": "第一张截图",
-    "shot_late": "第二张截图", "mail": "验证邮件", "close": "关闭飞书", "screen": "熄屏", "process": "执行进程",
+    "wake": "亮屏", "evidence_baseline": "初始现场", "open": "打开飞书",
+    "evidence_before_usb": "切换 USB 前", "evidence_before_restart": "重开飞书前",
+    "evidence_after_recovery": "恢复后画面", "evidence_opened": "飞书打开后画面", "evidence_failure": "打开飞书失败现场",
+    "wait": "等待", "shot_early": "第一张验证截图", "evidence_shot_early": "第一次验证现场",
+    "shot_late": "第二张验证截图", "evidence_shot_late": "第二次验证现场",
+    "evidence_before_close": "关闭前画面", "close": "关闭飞书", "evidence_before_screen": "熄屏前画面",
+    "screen": "熄屏", "evidence_after_screen_failure": "熄屏失败现场", "release": "释放手机",
+    "mail": "执行报告", "process": "执行进程",
 }
 ERRORS = {
     "missed": "检查计划时刻的调度日志和 Mac 的电源状态。",
@@ -31,11 +37,23 @@ ERRORS = {
     "multiple_devices": "确认只有一台目标设备连接到 ADB。",
     "adb_command": "根据 ADB 错误检查手机连接或该动作的权限。",
     "proximity": "移开手机顶部遮挡，检查华为防误触模式。",
+    "keyguard": "检查手机锁屏状态。",
+    "system_dialog": "检查手机屏幕是否有弹窗。",
+    "usb_reconnect": "检查 USB 数据线和手机的调试连接。",
+    "usb_blocked": "检查手机上的 USB 连接方式提示。",
+    "adb_timeout": "检查手机响应及 USB 调试连接。",
     "foreground": "核对飞书 Activity 与实际焦点窗口。",
     "launch_app": "核对飞书是否已安装，以及启动 Activity 是否可用。",
     "shot_write": "检查截图目录的写入权限和 Mac 存储空间。",
     "shot_invalid": "检查 ADB 截图是否返回了有效 PNG。",
     "shot_capture": "检查当时的 USB 连接及 ADB 截图错误。",
+    "shot_window": "检查验证截图时限及手机响应。",
+    "shot_foreground": "查看本次现场截图，确认飞书是否被遮挡或退出。",
+    "shot_no_device": "检查 USB 连接及手机授权。",
+    "shot_decoder": "检查应用依赖是否完整。",
+    "mail_recipient_missing": "在设置中填写收件邮箱。",
+    "mail_permission": "在 Mac 的自动化设置里检查发信权限。",
+    "mail_unconfirmed": "先查 Mail 的发件箱和已发送邮件，不要直接重复执行。",
     "mail_submit": "检查 Mac 上的 Mail 账户、发件状态及自动化授权。",
     "screen_awake": "检查手机当前屏幕状态。",
     "app_running": "检查飞书是否仍在运行。",
@@ -119,13 +137,14 @@ class RunLog:
         self.run_id = run_id or f"{requested_at[:10]}-{uuid4().hex}"
         self.directory = run_directory(self.run_id)
         self.marker = log_root() / ".active" / self.run_id
-        self.summary = {"schema": 1, "run_id": self.run_id, "label": redact(label), "source": source,
+        self.summary = {"schema": 2, "run_id": self.run_id, "label": redact(label), "source": source,
                         "planned_at": scheduled_at.isoformat(sep=" ") if scheduled_at else None,
                         "requested_at": requested_at, "status": "running", "steps": {}}
         self._owner = None
         self.logging_error = False
         self.duplicate = False
         self._started = {}
+        self._start_times = {}
 
     def __enter__(self):
         try:
@@ -163,13 +182,22 @@ class RunLog:
             file.flush()
             os.fsync(file.fileno())
 
-    def event(self, step: str, status: str, code: str = "", observed: str = "", expected: str = "", exit_code=None):
+    def event(self, step: str, status: str, code: str = "", observed: str = "", expected: str = "", exit_code=None,
+              *, artifact=None):
         entry = {"at": now_text(), "step": step, "status": status, "code": code, "observed": redact(observed),
                  "expected": redact(expected), "exit_code": exit_code}
+        if artifact:
+            entry["artifact"] = artifact
         if status == "started":
             self._started[step] = time.monotonic()
-        elif step in self._started:
+            self._start_times[step] = entry["at"]
+        elif status != "progress" and step in self._started:
+            entry["started_at"] = self._start_times.pop(step)
             entry["duration_ms"] = round((time.monotonic() - self._started.pop(step)) * 1000)
+        if status not in ("progress", "started"):
+            entry["ended_at"] = entry["at"]
+            entry.setdefault("started_at", entry["at"])
+            entry.setdefault("duration_ms", 0)
         apply_event(self.summary, entry)
         if not self.logging_error:
             try:
@@ -191,9 +219,16 @@ class RunLog:
 
 
 def apply_event(summary, entry):
+    if entry["status"] == "progress":
+        summary.setdefault("progress", []).append(entry)
+        return
     step = entry["step"]
     summary["steps"][step] = entry
-    if entry["status"] in ("failed", "interrupted", "missed", "busy"):
+    if entry.get("artifact") and step.startswith("evidence_"):
+        previous = summary.get("last_evidence") or {}
+        if entry["artifact"]["captured_at"] >= previous.get("captured_at", ""):
+            summary["last_evidence"] = entry["artifact"]
+    if entry["status"] in ("failed", "interrupted", "missed", "busy") and not step.startswith("evidence_"):
         summary.setdefault("first_failure", {**entry, "next_check": ERRORS.get(entry["code"], "查看执行明细。")})
     if entry["status"] == "started":
         summary["last_started"] = step
@@ -210,10 +245,21 @@ def finish_summary(summary, status, exit_code=None, finished_at=None):
         if summary["steps"].get(step, {}).get("status") == "started":
             summary["steps"][step] = {**summary["steps"][step], "status": "interrupted",
                                       "observed": "步骤已开始，结果未确认。"}
-        if step not in summary["steps"] and step != "process":
+        if step not in summary["steps"] and step != "process" and not step.startswith("evidence_"):
             reason = f"未执行，见「{STEPS[failed_step]}」" if failed_step else "未执行"
             summary["steps"][step] = {"status": "skipped", "observed": reason}
     summary.update(status=status, finished_at=finished_at or now_text(), exit_code=exit_code)
+    steps = summary["steps"]
+    mail = steps["mail"]
+    summary["outcomes"] = {
+        "dispatch": steps["dispatch"]["status"],
+        "phone": summary.get("phone_status", "interrupted" if status == "interrupted" else "not_started"),
+        "opened": steps["open"]["status"],
+        "close": steps["close"]["status"], "screen": steps["screen"]["status"],
+        "screenshots": summary.get("captures", {"verified": 0, "evidence": 0, "status": "not_checked"}),
+        "mail": "unknown" if mail.get("code") == "mail_unconfirmed" else mail["status"],
+        "mail_reason": mail.get("code", ""),
+    }
 
 
 def recover_interrupted():
@@ -236,6 +282,7 @@ def recover_interrupted():
                 events = directory / "events.jsonl"
                 finished = None
                 if events.exists():
+                    summary["progress"] = []
                     with events.open(encoding="utf-8") as stream:
                         for line in stream:
                             try:
@@ -256,6 +303,8 @@ def recover_interrupted():
                         stream.write(json.dumps(entry, ensure_ascii=False) + "\n")
                         stream.flush()
                         os.fsync(stream.fileno())
+                    if summary["steps"].get("mail", {}).get("status") in ("started", "interrupted"):
+                        summary["steps"]["mail"].update(code="mail_unconfirmed", observed="提交中断，结果未知，不自动重发。")
                     finish_summary(summary, "interrupted")
                 write_json(directory / "summary.json", summary)
             remember_latest(summary)

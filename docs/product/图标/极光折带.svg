@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" color-interpolation="sRGB">
+  <title>极光折带 · Feishu Alarm</title>
+  <defs>
+    <linearGradient id="tile" x1="95" y1="100" x2="897" y2="935" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1a2849"/><stop offset=".67" stop-color="#111931"/><stop offset="1" stop-color="#0d1027"/>
+    </linearGradient>
+    <radialGradient id="halo" cx=".49" cy=".46" r=".64">
+      <stop stop-color="#637fe2" stop-opacity=".18"/><stop offset="1" stop-color="#637fe2" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="top" x1="280" y1="323" x2="737" y2="590" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#b8f1ff"/><stop offset=".37" stop-color="#9addff"/><stop offset=".76" stop-color="#91b6fb"/><stop offset="1" stop-color="#a2a8fa"/>
+    </linearGradient>
+    <linearGradient id="bottom" x1="305" y1="711" x2="716" y2="491" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#d4c3ff"/><stop offset=".63" stop-color="#a6a8fa"/><stop offset="1" stop-color="#717ac9"/>
+    </linearGradient>
+  </defs>
+  <rect x="86" y="86" width="852" height="852" rx="192" fill="#090f21" opacity=".16"/>
+  <rect x="90" y="82" width="844" height="844" rx="188" fill="url(#tile)"/>
+  <rect x="90" y="82" width="844" height="844" rx="188" fill="url(#halo)"/>
+  <rect x="92" y="84" width="840" height="840" rx="186" fill="none" stroke="#6a88bc" stroke-opacity=".48" stroke-width="4"/>
+  <g transform="translate(12 -9)">
+    <path d="M290 324Q268 340 283 361L399 500Q408 512 399 525L280 668Q264 689 287 705L351 749Q369 762 389 747L729 548Q763 526 736 499L392 292Q370 279 349 291Z" fill="#090e1e" opacity=".54" transform="translate(0 16)"/>
+    <path d="M403 521L693 477L731 497Q761 522 733 547L390 745Q370 758 350 746L287 704Q267 690 281 670Z" fill="url(#bottom)"/>
+    <path d="M292 324L348 293Q371 279 392 292L732 497Q764 520 732 547L653 591L461 478Q439 465 423 483L402 505L282 364Q263 340 292 324Z" fill="url(#top)"/>
+    <path d="M296 325L353 293Q372 284 388 293L728 498" fill="none" stroke="#edfdff" stroke-opacity=".65" stroke-width="4" stroke-linecap="round"/>
+    <path d="M291 700L351 741Q371 754 387 744L650 593" fill="none" stroke="#eee8ff" stroke-opacity=".35" stroke-width="4" stroke-linecap="round"/>
+    <path d="M403 521L423 483Q438 465 461 478L653 591L616 612L456 530Q426 516 403 521Z" fill="#202d5a" opacity=".23"/>
+  </g>
+</svg>

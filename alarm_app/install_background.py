@@ -17,6 +17,12 @@ LOG = ROOT / "logs" / "alarm-scheduler.log"
 
 
 def install_and_start() -> None:
+    service = f"gui/{os.getuid()}/{LABEL}"
+    current = subprocess.run(["launchctl", "print", service], text=True, capture_output=True)
+    if current.returncode == 0 and str(SCHEDULER) in current.stdout:
+        if "state = running" not in current.stdout:
+            subprocess.run(["launchctl", "kickstart", service], check=True)
+        return
     PLIST.parent.mkdir(parents=True, exist_ok=True)
     LOG.parent.mkdir(parents=True, exist_ok=True)
     PLIST.write_text(

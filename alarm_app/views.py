@@ -46,6 +46,8 @@ class Header(Surface):
             x = self.bbox(line)[2]+7
             if result == "执行中":
                 bg, fg = "#233653", "#b4dbff"
+            elif result in ("部分异常", "发信结果未确认"):
+                bg, fg = "#393451", "#d1c4ff"
             elif result.endswith("失败") or result in ("中断", "未触发", "设备忙", "日志未保存"):
                 bg, fg = "#3b2a3c", "#ffc3cc"
             else:
@@ -103,7 +105,13 @@ class AlarmCard(Surface):
         self.panel(0, 0, w, h, PANEL if on else CARD_OFF, ACCENT if self.focus_get() == self else EDGE)
         self.text(17, 38, format_time(self.alarm), 43, TEXT if on else DIM,
                   family="Helvetica Neue")
-        detail = self.alarm["label"]+"  ·  "+format_days(self.alarm["days"])
+        repeat = format_days(self.alarm["days"])
+        if not self.alarm["days"] and self.alarm.get("once_at"):
+            result = self.alarm.get("once_result")
+            status = {"ok": "已完成", "failed": "失败", "missed": "已错过",
+                      "interrupted": "中断", "verification_failed": "部分异常"}.get(result)
+            repeat = "仅一次 · " + (status or self.alarm["once_at"][5:10])
+        detail = self.alarm["label"]+"  ·  "+repeat
         self.text(17, 76, detail, 13, MUTED, limit=w-120)
         self.switch(w-55, 24, on)
         self.text(w-70, 69, "编辑", 12, EDIT, anchor="center")
@@ -169,9 +177,9 @@ class SettingsPanel(Frame):
 class SettingsFace(Surface):
     def paint(self, w, h):
         self.panel(0, 0, w, h)
-        setting_row(self, 34, "debug", "#293b57", "#a7d8ff", "调试", "保存定时运行的调试截图")
+        setting_row(self, 34, "debug", "#293b57", "#a7d8ff", "调试", "额外保存飞书验证截图")
         self.create_line(16, 67, w-16, 67, fill="#3c4b67")
-        setting_row(self, 101, "mail", "#34314c", "#d1c4ff", "邮件验证", "定时运行后发送截图")
+        setting_row(self, 101, "mail", "#34314c", "#d1c4ff", "执行报告", "邮件含截图，异常时附现场画面")
         self.text(60, 141, "收件邮箱", 12, MUTED)
 
 

@@ -13,10 +13,10 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from alarm_app.sequence import run_sequence  # noqa: E402
+from alarm_app.sequence import run_sequence, finish_verification  # noqa: E402
 from alarm_app.run_log import RunLog, read_summary, recover_interrupted, redact, scheduled_id  # noqa: E402
 from alarm_app.store import (  # noqa: E402
-    DATA_DIR,
+    DATA_DIR, HOLD_SECONDS, load_settings,
     format_time,
     load_alarms,
     load_state,
@@ -74,21 +74,43 @@ def due_alarms(now: datetime, alarms: list[dict]) -> list[dict]:
         if alarm["hour"] != now.hour or alarm["minute"] != now.minute:
             continue
         days = alarm["days"]
+        if not days and alarm.get("once_at") and alarm["once_at"] != now.isoformat(timespec="minutes"):
+            continue
         if days and today not in days:
             continue
         due.append(alarm)
     return due
 
 
-def disable_once_alarm(alarm_id: str) -> None:
+def is_current(expected, slot):
+    return any(a["id"] == expected["id"] and a["days"] == expected["days"]
+               for a in due_alarms(slot, load_alarms()))
+
+
+def finish_once(expected, outcome):
+    if expected["days"]:
+        return
     alarms = load_alarms()
-    changed = False
+    for item in alarms:
+        if (item["id"] == expected["id"] and item["enabled"] and not item["days"]
+                and item.get("once_at") == expected.get("once_at")):
+            item.update(enabled=False, once_result=outcome)
+            save_alarms(alarms)
+            return
+
+
+def expire_once(state, alarms, now):
     for alarm in alarms:
-        if alarm["id"] == alarm_id and not alarm["days"]:
-            alarm["enabled"] = False
-            changed = True
-    if changed:
-        save_alarms(alarms)
+        if not alarm["enabled"] or alarm["days"] or not alarm.get("once_at"):
+            continue
+        slot = datetime.fromisoformat(alarm["once_at"])
+        if slot >= now.replace(second=0, microsecond=0):
+            continue
+        if not is_current(alarm, slot):
+            continue
+        mark_untriggered(state, alarm, slot, (state.get("observed_schedule") or {}).get("checked_at", "未知"), now)
+        record = read_summary(scheduled_id(alarm["id"], slot))
+        finish_once(alarm, record.get("status", "missed"))
 
 
 def subscribed_slots(alarms):
@@ -109,6 +131,8 @@ def record_missed(state, now, alarms):
     slots = subscribed_slots(alarms)
     for alarm in alarms:
         alarm_id = alarm["id"]
+        if alarm.get("once_at"):
+            continue  # handled by expire_once even without a previous checkpoint
         if alarm_id not in slots or slots[alarm_id] != observation.get("slots", {}).get(alarm_id):
             continue
         slot = start.replace(hour=alarm["hour"], minute=alarm["minute"], second=0, microsecond=0)
@@ -132,6 +156,10 @@ def mark_untriggered(state, alarm, slot, previous, now):
         journal.event("dispatch", "missed", "missed",
                       f"没有该时刻的触发记录。上次调度检查 {previous}，本次检查 {now}。原因未确认。",
                       "在计划分钟内触发")
+        if os.environ.get("FEISHU_ALARM_DRY_RUN") != "1":
+            settings = load_settings()
+            journal.summary.update(email_enabled=settings["email_enabled"])
+            finish_verification(journal, alarm["label"], settings, "missed", None)
         journal.finish("missed")
         status = "诊断日志未保存" if journal.logging_error else "未触发，原因未确认"
         log(f"{status}: {slot} {alarm['label']} run_id={run_id}")
@@ -141,6 +169,7 @@ def tick() -> None:
     now = datetime.now()
     state = load_state()
     alarms = load_alarms()
+    expire_once(state, alarms, now)
     record_missed(state, now, alarms)
     state["observed_schedule"] = {"checked_at": now.isoformat(sep=" "), "slots": subscribed_slots(alarms)}
     try:
@@ -154,17 +183,21 @@ def tick() -> None:
 
     for alarm in due_alarms(now, alarms):
         key = fire_key(alarm["id"], now)
-        if key in fired:
+        if key in fired or not is_current(alarm, now):
             continue
         slot = now.replace(second=0, microsecond=0)
         run_id = scheduled_id(alarm["id"], slot)
         existing = read_summary(run_id)
         if existing:
+            if existing["status"] != "running":
+                finish_once(alarm, existing["status"])
             continue
-        result = run_sequence(alarm["wait_seconds"], alarm["label"], wait_for_phone=True, scheduled_at=slot, run_id=run_id,
+        result = run_sequence(HOLD_SECONDS, alarm["label"], wait_for_phone=True, scheduled_at=slot, run_id=run_id,
+                              before_start=lambda: is_current(alarm, slot),
                               on_dispatch=lambda key: log(f"到点执行: {slot} {alarm['label']} run_id={key}"))
         if result is None:
             continue
+        finish_once(alarm, "ok" if result.ok else "failed")
         summary = result.summary(alarm["label"])
         fired[key] = {**summary, "time": format_time(alarm)}
         state["fired"] = fired
@@ -177,7 +210,6 @@ def tick() -> None:
         if result.ok:
             status = f"手机动作完成，{result.verification_error}" if result.verification_error else "执行成功"
             log(f"{status}: {alarm['label']} run_id={run_id}")
-            disable_once_alarm(alarm["id"])
         else:
             log(f"执行失败: {alarm['label']} run_id={run_id} {result.detail[-200:]}")
         if result.logging_error:

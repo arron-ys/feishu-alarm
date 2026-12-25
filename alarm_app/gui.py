@@ -3,23 +3,28 @@
 
 from __future__ import annotations
 
+import logging
 import queue
 import subprocess
 import sys
 import threading
 from datetime import datetime
 from pathlib import Path
-from tkinter import Canvas, Entry, Frame, Label, Scrollbar, Spinbox, StringVar, Text, Tk, Toplevel, TclError, messagebox
+from tkinter import (
+    Canvas, Entry, Frame, Label, PhotoImage, Scrollbar, Spinbox, StringVar, Text, Tk, Toplevel, TclError, messagebox,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
+APP_ICON = ROOT / "飞书闹钟.app" / "Contents" / "Resources" / "AppIcon.png"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from alarm_app.appearance import ACCENT, BG, CARD, DIM, EDGE, FONT, INK, MUTED, TAB_BG, TEXT, Action, Skin
 from alarm_app.run_log import STEPS, latest_summary, read_summary, run_directory
 from alarm_app.sequence import run_sequence
+from alarm_app.report import artifact_path
 from alarm_app.store import (
-    DAY_LABELS, clone_alarm, default_alarm, format_days, format_time,
+    DAY_LABELS, HOLD_SECONDS, once_slot, clone_alarm, default_alarm, format_days, format_time,
     load_alarms, load_latest_result, load_settings, next_enabled_alarm, save_alarms, save_manual_result, save_settings,
 )
 from alarm_app.views import AlarmCard, GuideLink, Header, SettingsPanel
@@ -34,6 +39,11 @@ class AlarmApp:
         self.root.configure(bg=BG)
         if sys.platform == "darwin":
             self.root.tk.call("tk", "appname", "飞书闹钟")
+            try:
+                self._app_icon = PhotoImage(master=self.root, file=str(APP_ICON))
+                self.root.iconphoto(True, self._app_icon)
+            except TclError as error:
+                logging.getLogger(__name__).warning("应用图标未加载：%s", error)
             try:
                 self.root.update_idletasks()
                 self.root.tk.call("tk::unsupported::MacWindowStyle", "appearance", ".", "darkaqua")
@@ -108,7 +118,7 @@ class AlarmApp:
         for text, size, color, bold in (
             ("华为手机", 12, ACCENT, False),
             ("强烈建议关闭「防误触模式」", 17, TEXT, True),
-            ("屏幕顶端被遮挡时，系统提示可能挡住飞书，导致截图和邮件中断。", 14, MUTED, False),
+            ("屏幕顶端被遮挡时，系统提示可能挡住飞书，导致验证失败。", 14, MUTED, False),
             ("1. 打开手机「设置」。", 14, TEXT, False),
             ("2. 进入「辅助功能」→「防误触模式」。", 14, TEXT, False),
             ("3. 关闭开关，并保持手机顶部无遮挡。", 14, TEXT, False),
@@ -189,7 +199,13 @@ class AlarmApp:
             result = (last.get("verification_error") or "成功") if last.get("ok") else "失败"
             result = {"ok": "成功", "missed": "未触发", "busy": "设备忙", "interrupted": "中断"}.get(last.get("status"), result)
             if last.get("status") == "verification_failed":
-                result = "截图失败" if last.get("exit_code") == 10 else "发信失败"
+                mail_code = last.get("steps", {}).get("mail", {}).get("code")
+                result = ("截图失败" if last.get("exit_code") == 10 else
+                          "发信结果未确认" if mail_code == "mail_unconfirmed" else "发信失败")
+            if last.get("status") == "cancelled":
+                result = "已取消"
+            elif last.get("status") == "ok":
+                result = {"recovered": "已恢复", "partial": "部分异常"}.get(last.get("report_level"), result)
             if last.get("logging_error"):
                 result = "日志未保存"
         self.header.update_status((heading, name, label, result), details=bool(self._detail_run_id))
@@ -225,18 +241,49 @@ class AlarmApp:
             if summary.get(key) and (key != "requested_at" or summary["status"] != "missed"):
                 value = datetime.fromisoformat(summary[key]).strftime("%Y-%m-%d %H:%M:%S")
                 body.insert("end", f"{title}  {value}\n")
+        if state := summary.get("outcomes"):
+            words = {"ok": "完成", "failed": "失败", "unknown": "未确认", "submitted": "已提交，收件未确认",
+                     "skipped": "未发送", "missed": "未触发", "interrupted": "中断", "busy": "设备忙",
+                     "not_started": "未开始", "cancelled": "已取消"}
+            shots = state["screenshots"]
+            body.insert("end", f"\n手机操作  {words.get(state['phone'], '未确认')}\n")
+            body.insert("end", f"验证图  {shots['verified']}/2    现场图  {shots['evidence']} 张\n")
+            body.insert("end", f"执行报告  {words.get(state['mail'], '未确认')}\n")
         failure = summary.get("first_failure")
         if failure:
             body.tag_configure("failure", foreground="#ffc3cc", font=(FONT, 13, "bold"))
             body.insert("end", f"\n首先出现的问题  {STEPS[failure['step']]}\n", "failure")
             body.insert("end", f"{failure['observed']}\n{failure['next_check']}\n")
+        for kind, title in (("verification", "验证截图"), ("evidence", "现场截图")):
+            pictures = [(key, step["artifact"]) for key, step in summary["steps"].items()
+                        if step.get("artifact", {}).get("kind") == kind]
+            if pictures:
+                body.insert("end", "\n" + title + "\n")
+            for key, item in sorted(pictures, key=lambda pair: pair[1]["captured_at"]):
+                path = artifact_path(run_id, key, item)
+                stamp = datetime.fromisoformat(item["captured_at"]).strftime("%H:%M:%S")
+                body.insert("end", f"{stamp}  {STEPS[key]}  ")
+                if path:
+                    body.tag_configure(key, foreground=ACCENT, underline=True)
+                    body.tag_bind(key, "<Button-1>", lambda _, p=path: subprocess.Popen(["/usr/bin/open", str(p)]))
+                    body.insert("end", "查看\n", key)
+                else:
+                    body.insert("end", "文件不可用\n")
+        if summary.get("progress"):
+            body.insert("end", "\n尝试与恢复\n")
+            for entry in summary["progress"]:
+                body.insert("end", f"{entry['at'][11:19]}  {entry['observed']}\n")
         outcomes = {"ok": "完成", "failed": "失败", "missed": "未触发", "busy": "设备忙", "skipped": "跳过",
                     "submitted": "已提交", "interrupted": "中断", "started": "结果未知"}
         body.insert("end", "\n执行步骤\n")
         for key, name in STEPS.items():
             step = summary["steps"].get(key)
             if step:
-                body.insert("end", f"{name}  {outcomes[step['status']]}\n{step.get('observed', '')}\n\n")
+                body.insert("end", f"{name}  {outcomes[step['status']]}\n{step.get('observed', '')}\n")
+                if artifact := step.get("artifact"):
+                    shot_time = datetime.fromisoformat(artifact["captured_at"]).strftime("%H:%M:%S.%f")[:-3]
+                    body.insert("end", f"截图时间：{shot_time}\n{artifact['path']}\n")
+                body.insert("end", "\n")
         body.configure(state="disabled")
 
     def reveal_run_log(self, run_id, parent):
@@ -291,6 +338,8 @@ class AlarmApp:
         alarms = load_alarms()
         for alarm in alarms:
             if alarm["id"] == alarm_id:
+                if enabled and not alarm["days"] and not alarm["enabled"]:
+                    alarm.update(once_at=None, once_result=None)
                 alarm["enabled"] = enabled
         save_alarms(alarms)
         self.refresh(reload=True)
@@ -312,7 +361,7 @@ class AlarmApp:
         editor = Toplevel(self.root)
         editor.title("添加闹钟" if is_new else "编辑闹钟")
         editor.configure(bg=BG)
-        editor.geometry("400x560")
+        editor.geometry("400x494")
         editor.transient(self.root)
         editor.grab_set()
 
@@ -359,13 +408,26 @@ class AlarmApp:
                 on = day in selected_days
                 button.configure(bg=ACCENT if on else CARD, fg=INK if on else TEXT)
 
+        def update_hint(*_):
+            if selected_days:
+                repeat_hint.set(format_days(sorted(selected_days)))
+                return
+            try:
+                h, m = int(hour_var.get()), int(minute_var.get())
+                point = once_slot(h, m)
+                if (h, m) == (alarm["hour"], alarm["minute"]) and alarm.get("once_at"):
+                    point = datetime.fromisoformat(alarm["once_at"])
+                repeat_hint.set(f"仅一次 · {point:%Y-%m-%d %H:%M}")
+            except ValueError:
+                repeat_hint.set("仅一次")
+
         def toggle_day(day: int) -> None:
             if day in selected_days:
                 selected_days.remove(day)
             else:
                 selected_days.add(day)
             refresh_day_buttons()
-            repeat_hint.set("仅一次，成功后自动关闭" if not selected_days else format_days(sorted(selected_days)))
+            update_hint()
 
         for day in range(1, 8):
             button = Label(
@@ -384,7 +446,10 @@ class AlarmApp:
             day_buttons[day] = button
         refresh_day_buttons()
 
-        repeat_hint = StringVar(value="仅一次，成功后自动关闭" if not selected_days else format_days(sorted(selected_days)))
+        repeat_hint = StringVar()
+        hour_var.trace_add("write", update_hint)
+        minute_var.trace_add("write", update_hint)
+        update_hint()
         Label(editor, textvariable=repeat_hint, bg=BG, fg=ACCENT, font=(FONT, 12)).pack(anchor="w", padx=20, pady=(8, 0))
 
         Label(editor, text="名称", bg=BG, fg=MUTED, font=(FONT, 12)).pack(anchor="w", padx=20, pady=(16, 6))
@@ -393,30 +458,31 @@ class AlarmApp:
             fill="x", padx=20, ipady=8
         )
 
-        Label(editor, text="打开飞书后等待秒数", bg=BG, fg=MUTED, font=(FONT, 12)).pack(anchor="w", padx=20, pady=(16, 6))
-        wait_var = StringVar(value=str(alarm["wait_seconds"]))
-        Spinbox(editor, from_=1, to=600, textvariable=wait_var, width=8, font=(FONT, 16), justify="center").pack(
-            anchor="w", padx=20
-        )
-
         def save() -> None:
             try:
                 hour = int(hour_var.get())
                 minute = int(minute_var.get())
-                wait_seconds = int(wait_var.get())
             except ValueError:
-                messagebox.showerror("无法保存", "时间和等待秒数必须是数字")
+                messagebox.showerror("无法保存", "时间必须是数字")
                 return
-            if not (0 <= hour < 24 and 0 <= minute < 60 and 1 <= wait_seconds <= 600):
-                messagebox.showerror("无法保存", "请输入有效时间，等待时间为 1 至 600 秒。", parent=editor)
+            if not (0 <= hour < 24 and 0 <= minute < 60):
+                messagebox.showerror("无法保存", "请输入有效的小时和分钟。", parent=editor)
                 return
+            changed = (hour, minute, sorted(selected_days)) != (alarm["hour"], alarm["minute"], alarm["days"])
             alarm["hour"] = hour
             alarm["minute"] = minute
             alarm["days"] = sorted(selected_days)
             alarm["label"] = label_var.get().strip() or "打开飞书"
-            alarm["wait_seconds"] = wait_seconds
-            alarm["enabled"] = True
             alarms = load_alarms()
+            prior = next((entry for entry in alarms if entry["id"] == alarm["id"]), None)
+            if not is_new and not prior:
+                editor.destroy()
+                return
+            alarm["enabled"] = True if is_new else prior["enabled"]
+            if changed or is_new:
+                alarm.update(once_at=None, once_result=None)
+            else:
+                alarm.update(once_at=prior.get("once_at"), once_result=prior.get("once_result"))
             if is_new:
                 alarms.append(alarm)
             else:
@@ -438,13 +504,13 @@ class AlarmApp:
         if self._manual_busy:
             return
         settings = load_settings()
-        prompt = "立即在手机上执行一次？"
+        prompt = "立即在手机上执行一次？\n本次将尝试保存现场截图。"
         if settings["email_enabled"] and settings["email_to"]:
-            prompt += "\n本次会截图，并尝试发送验证邮件。"
+            prompt += "\n执行后将尝试发送报告，异常时可能附上手机现场画面。"
         elif settings["email_enabled"]:
-            prompt += "\n本次会截图。未填写收件邮箱，不会发送验证邮件。"
+            prompt += "\n未填写收件邮箱，不会发送执行报告。"
         elif settings["debug_screenshots"]:
-            prompt += "\n本次会保存截图。"
+            prompt += "\n飞书打开后还会尝试保存两张验证截图。"
         if not messagebox.askyesno("立即执行", prompt, parent=self.root):
             return
         self._manual_busy = True
@@ -453,7 +519,7 @@ class AlarmApp:
         def worker():
             notice = None
             try:
-                result = run_sequence(30, "手动执行", settings=settings)
+                result = run_sequence(HOLD_SECONDS, "手动执行", settings=settings)
             except OSError:
                 notice = "无法启动手机任务，请检查项目目录的访问权限。"
             else:

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
+HOLD_SECONDS = 30
 DATA_DIR = ROOT / "data"
 ALARMS_FILE = DATA_DIR / "alarms.json"
 STATE_FILE = DATA_DIR / "scheduler-state.json"
@@ -57,8 +58,14 @@ def default_alarm() -> dict[str, Any]:
         "days": [],
         "enabled": True,
         "label": "打开飞书",
-        "wait_seconds": 30,
+        "wait_seconds": HOLD_SECONDS,
     }
+
+
+def once_slot(hour, minute, now=None):
+    now = now or datetime.now()
+    point = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return point if point > now else point + timedelta(days=1)
 
 
 def normalize_alarm(raw: dict[str, Any]) -> dict[str, Any]:
@@ -70,7 +77,14 @@ def normalize_alarm(raw: dict[str, Any]) -> dict[str, Any]:
     days.sort()
     hour = max(0, min(23, int(raw.get("hour", 9))))
     minute = max(0, min(59, int(raw.get("minute", 0))))
-    wait_seconds = max(1, min(600, int(raw.get("wait_seconds", 30))))
+    scheduled = None
+    if not days:
+        try:
+            scheduled = datetime.fromisoformat(raw.get("once_at") or "")
+        except (TypeError, ValueError):
+            pass
+        if not scheduled or (scheduled.hour, scheduled.minute) != (hour, minute):
+            scheduled = once_slot(hour, minute)
     label = str(raw.get("label") or "打开飞书").strip() or "打开飞书"
     return {
         "id": str(raw.get("id") or uuid.uuid4().hex),
@@ -79,7 +93,9 @@ def normalize_alarm(raw: dict[str, Any]) -> dict[str, Any]:
         "days": days,
         "enabled": bool(raw.get("enabled", True)),
         "label": label,
-        "wait_seconds": wait_seconds,
+        "wait_seconds": HOLD_SECONDS,
+        "once_at": scheduled.isoformat(timespec="minutes") if scheduled else None,
+        "once_result": raw.get("once_result") if scheduled else None,
     }
 
 
@@ -93,7 +109,15 @@ def load_alarms() -> list[dict[str, Any]]:
         return []
     if not isinstance(payload, list):
         return []
-    alarms = [normalize_alarm(item) for item in payload if isinstance(item, dict)]
+    alarms = []
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        if not item.get("days") and not item.get("once_at"):
+            # A legacy appointment must not silently roll over on every read.
+            saved = datetime.fromtimestamp(ALARMS_FILE.stat().st_mtime)
+            item["once_at"] = once_slot(int(item["hour"]), int(item["minute"]), saved).isoformat()
+        alarms.append(normalize_alarm(item))
     alarms.sort(key=lambda item: (item["hour"], item["minute"], item["label"]))
     return alarms
 
@@ -201,9 +225,10 @@ def next_fire_at(alarm: dict[str, Any], now: datetime | None = None) -> datetime
     candidate = now.replace(hour=alarm["hour"], minute=alarm["minute"], second=0, microsecond=0)
     days = alarm.get("days") or []
     if not days:
-        if candidate <= now:
-            candidate += timedelta(days=1)
-        return candidate
+        if alarm.get("once_at"):
+            appointment = datetime.fromisoformat(alarm["once_at"])
+            return appointment if appointment >= now.replace(second=0, microsecond=0) else None
+        return once_slot(alarm["hour"], alarm["minute"], now)
     for offset in range(0, 8):
         point = candidate + timedelta(days=offset)
         if offset == 0 and point <= now:

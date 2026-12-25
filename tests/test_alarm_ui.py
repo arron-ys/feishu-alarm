@@ -30,6 +30,21 @@ class AlarmWindowTest(unittest.TestCase):
         self.addCleanup(self.app.close)
         self.app.root.update()
 
+    def test_edit_keeps_disabled_and_fixed_duration(self):
+        store.save_alarms([dict(store.default_alarm(), enabled=False, wait_seconds=5)])
+        self.app.edit_alarm(store.load_alarms()[0])
+        self.app.root.update()
+        dialog = next(w for w in self.app.root.winfo_children() if isinstance(w, gui.Toplevel))
+        save = dialog.winfo_children()[-1].winfo_children()[-1]
+        self.assertEqual(save.cget("text"), "保存")
+        self.assertTrue(save.winfo_ismapped())
+        save.event_generate("<Button-1>")
+        self.app.root.update()
+        self.assertFalse(dialog.winfo_exists())
+        alarm = store.load_alarms()[0]
+        self.assertFalse(alarm["enabled"])
+        self.assertEqual(alarm["wait_seconds"], 30)
+
     def test_settings_survive_navigation(self):
         app = self.app
         self.assertEqual(app.page, "alarms")
@@ -88,15 +103,15 @@ class AlarmWindowTest(unittest.TestCase):
         self.assertFalse((store.DATA_DIR / store.MANUAL_RESULT_NAME).exists())
         with patch.object(gui.messagebox, "askyesno", return_value=True), patch.object(
             sequence.subprocess, "Popen"
-        ) as run, patch.object(sequence, "read_process", return_value=(0, "")):
+        ) as run, patch.object(sequence, "read_process", return_value=(0, "")), patch.object(sequence, "submit_report", return_value=True):
             app.run_now()
             self.assertEqual(app.header.state[2:], ("手动执行", "执行中"))
             self.finish_manual_action().assert_not_called()
             self.assertEqual(run.call_args.args[0], [
                 str(sequence.SEQUENCE_SCRIPT), "--wait", "30", "--alarm-name", "手动执行", "--report-verification",
-                "--debug-shots", "--send-mail", "--mail-to", "alarm@example.com",
+                "--debug-shots",
             ])
-        self.assertEqual(app.header.state[3], "成功")
+        self.assertEqual(app.header.state[3], "失败")  # exit 0 alone proves nothing
         self.assertTrue(app.header.details_visible)
         app.show_run_details()
         app.root.update()
@@ -119,11 +134,14 @@ class AlarmWindowTest(unittest.TestCase):
         store.save_settings({"email_to": "alarm@example.com", "email_enabled": True, "debug_screenshots": False})
         with patch.object(gui.messagebox, "askyesno", return_value=True), patch.object(
             sequence.subprocess, "Popen"
-        ) as run, patch.object(sequence, "read_process", return_value=(11, "mail error")):
+        ) as run, patch.object(sequence, "read_process", return_value=(0, "")), patch.object(
+            sequence, "finish_verification", return_value=("verification_failed", 11)
+        ):
             self.app.run_now()
             self.finish_manual_action().assert_not_called()
-            self.assertNotIn("--debug-shots", run.call_args.args[0])
-            self.assertIn("--send-mail", run.call_args.args[0])
+            self.assertIn("--debug-shots", run.call_args.args[0])
+            self.assertNotIn("--send-mail", run.call_args.args[0])
+            self.assertNotIn("alarm@example.com", run.call_args.args[0])
         self.assertEqual(self.app.header.state[3], "发信失败")
         self.assertTrue(store.load_latest_result()["ok"])
 

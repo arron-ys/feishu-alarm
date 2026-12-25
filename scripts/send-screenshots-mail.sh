@@ -1,47 +1,47 @@
 #!/bin/zsh
-# 把一对调试截图发到指定邮箱。
-# 用法：
-#   ./scripts/send-screenshots-mail.sh 收件人 标题 图片1 图片2
-
+# Accept the previous two-image contract while a running scheduler upgrades.
 set -euo pipefail
-
-TO="${1:-}"
-SUBJECT="${2:-飞书闹钟截图}"
-SHOT1="${3:-}"
-SHOT2="${4:-}"
-
-if [[ -z "$TO" || -z "$SHOT1" || -z "$SHOT2" ]]; then
-  echo "用法: $0 收件人 标题 图片1 图片2" >&2
-  exit 2
+if [[ "$1" == "--report" ]]; then
+  shift
+  (( $# >= 3 && $# <= 7 )) || exit 2
+  TO="$1"
+  SUBJECT="$2"
+  BODY="$3"
+  shift 3
+else
+  (( $# == 4 )) || exit 2
+  TO="$1"
+  SUBJECT="$2"
+  BODY="飞书验证截图见附件。"
+  shift 2
 fi
+[[ -n "$TO" && -n "$SUBJECT" && -n "$BODY" ]] || exit 2
+for shot in "$@"; do
+  [[ -s "$shot" ]] || exit 1
+done
 
-if [[ ! -f "$SHOT1" || ! -f "$SHOT2" ]]; then
-  echo "截图文件不存在" >&2
-  exit 1
-fi
-
-BODY="闹钟截图已完成。
-第一张：$(basename "$SHOT1")
-第二张：$(basename "$SHOT2")"
-
-osascript - "$TO" "$SUBJECT" "$BODY" "$SHOT1" "$SHOT2" <<'EOF'
+exec /usr/bin/osascript - "$TO" "$SUBJECT" "$BODY" "$@" <<'EOF'
 on run argv
   set recipientAddress to item 1 of argv
   set mailSubject to item 2 of argv
   set mailBody to item 3 of argv
-  set shot1 to POSIX file (item 4 of argv)
-  set shot2 to POSIX file (item 5 of argv)
-
+  set photos to {}
+  repeat with i from 4 to count of argv
+    set end of photos to POSIX file (item i of argv)
+  end repeat
+  with timeout of 15 seconds
   tell application "Mail"
     set newMessage to make new outgoing message with properties {subject:mailSubject, content:mailBody & return & return, visible:false}
     tell newMessage
       make new to recipient at end of to recipients with properties {address:recipientAddress}
       tell content
-        make new attachment with properties {file name:shot1} at after the last paragraph
-        make new attachment with properties {file name:shot2} at after the last paragraph
+        repeat with photo in photos
+          make new attachment with properties {file name:(contents of photo)} at after the last paragraph
+        end repeat
       end tell
     end tell
-    send newMessage
+    if not (send newMessage) then error "Mail 未确认发送" number -1712
   end tell
+  end timeout
 end run
 EOF
