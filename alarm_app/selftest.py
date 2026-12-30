@@ -67,11 +67,23 @@ def check(temp):
     scheduler.tick()
     scheduler.tick()
     summary = latest_summary()
+    # A blank illustration is inconclusive even with a missing model. Exercise
+    # the bundled inference engine independently with a generated text line.
+    from io import BytesIO
+    from PIL import Image, ImageDraw, ImageFont
+    from alarm_app.windows_ocr import recognize
+    sample = Image.new("RGB", (440, 120), "white")
+    ImageDraw.Draw(sample).text((30, 20), "12345678", fill="black", font=ImageFont.load_default(size=64))
+    image = BytesIO()
+    sample.save(image, format="PNG")
+    started = time.monotonic()
+    recognized = any(item.text == "12345678" for item in recognize(image.getvalue(), 15))
+    elapsed = round(time.monotonic() - started, 2)
     if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_TEMP"):
         # Only the synthetic run has been loaded. Do not print user paths or message contents.
         info = {k: summary.get(k) for k in ("status", "captures")}
         info["steps"] = {key: [step["status"], step.get("code")] for key, step in summary.get("steps", {}).items()}
-        info.update(starts=simulator.starts, captures_attempted=simulator.captures, asleep=simulator.asleep)
+        info.update(ocr_digits=recognized, ocr_seconds=elapsed, starts=simulator.starts, captures_attempted=simulator.captures, asleep=simulator.asleep)
         (Path(os.environ["RUNNER_TEMP"]) / "feishu-ci.json").write_text(json.dumps(info), encoding="utf-8")
     if simulator.starts != 1 or simulator.captures != 4 or not simulator.asleep:
         return 11
@@ -81,4 +93,6 @@ def check(temp):
     reopened.root.update()
     ok = len(reopened.alarms) == 1 and not reopened.alarms[0]["enabled"] and reopened.header.details_visible
     reopened.close()
+    if not recognized:
+        return 14
     return 0 if ok else 13
