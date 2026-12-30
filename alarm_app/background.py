@@ -56,8 +56,10 @@ class LoginTask:
         import win32security
         from win32com.client import dynamic
         token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), 8)
-        self.sid = win32security.ConvertSidToStringSid(
-            win32security.GetTokenInformation(token, win32security.TokenUser)[0])
+        sid = win32security.GetTokenInformation(token, win32security.TokenUser)[0]
+        self.sid = win32security.ConvertSidToStringSid(sid)
+        user, domain, _ = win32security.LookupAccountSid(None, sid)
+        self.user = f"{domain}\\{user}" if domain else user
         self.name = "FeishuAlarm-" + self.sid
         self.service = dynamic.Dispatch("Schedule.Service")
         self.service.Connect()
@@ -76,11 +78,11 @@ class LoginTask:
     def register(self, exe, args):
         spec = self.service.NewTask(0)
         spec.RegistrationInfo.Description = "飞书闹钟 · 登录后检查定时任务"
-        spec.Principal.UserId = self.sid
+        spec.Principal.UserId = self.user
         spec.Principal.LogonType = 3  # TASK_LOGON_INTERACTIVE_TOKEN
         spec.Principal.RunLevel = 0
         trigger = spec.Triggers.Create(9)  # TASK_TRIGGER_LOGON
-        trigger.UserId = self.sid
+        trigger.UserId = self.user
         action = spec.Actions.Create(0)
         action.Path = exe
         action.Arguments = args
@@ -95,7 +97,7 @@ class LoginTask:
         options.RestartInterval = "PT1M"
         options.RestartCount = 3
         options.StartWhenAvailable = True
-        return self.folder.RegisterTaskDefinition(self.name, spec, 6, self.sid, "", 3)
+        return self.folder.RegisterTaskDefinition(self.name, spec, 6, self.user, None, 3)
 
     def remove(self):
         if self.current() is not None:
@@ -138,15 +140,16 @@ def control(action="ensure"):
                     return "其他目录负责定时"
                 if in_use(store.DATA_DIR / "window.lock") or in_use(store.DATA_DIR / "sequence.lock"):
                     raise OSError("请先结束当前任务并关闭飞书闹钟窗口。")
-                if action == "upgrade":
-                    backup = store.ROOT / "backups" / time.strftime("%Y%m%d-%H%M%S")
-                    backup.mkdir(parents=True, exist_ok=True)
-                    for path in store.DATA_DIR.glob("*.json"):
-                        shutil.copy2(path, backup / path.name)
-                    if not paused():
-                        (store.DATA_DIR / "upgrading").touch()
+            if action == "upgrade" and not paused():
+                (store.DATA_DIR / "upgrading").touch()
             stop_and_wait()
+            if action == "upgrade":
+                backup = store.ROOT / "backups" / time.strftime("%Y%m%d-%H%M%S")
+                backup.mkdir(parents=True, exist_ok=True)
+                for path in store.DATA_DIR.glob("*.json"):
+                    shutil.copy2(path, backup / path.name)
             if action in ("remove", "uninstall"):
+                (store.DATA_DIR / "upgrading").unlink(missing_ok=True)
                 task.remove()
             return "已暂停"
         exe, args = command()
@@ -165,6 +168,13 @@ def control(action="ensure"):
             store.save_state(state)
             (store.DATA_DIR / "paused").unlink(missing_ok=True)
         if not in_use(store.DATA_DIR / "scheduler.lock"):
+            # Task Scheduler can keep the previous worker in Running for a
+            # moment after it drops the lock. IgnoreNew would lose this start.
+            until = time.monotonic() + 5
+            while current.State == 4 and time.monotonic() < until:
+                if in_use(store.DATA_DIR / "scheduler.lock"):
+                    return health()
+                time.sleep(.15)
             current.Run("")
             until = time.monotonic() + 8
             while time.monotonic() < until and health() in ("未运行", "响应超时"):

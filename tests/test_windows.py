@@ -94,9 +94,11 @@ with open(sys.argv[1], 'a+b') as handle:
     def test_login_task_registration_settings(self):
         instance = object.__new__(background.LoginTask)
         instance.sid, instance.name, instance.service, instance.folder = "SID", "task", Mock(), Mock()
+        instance.user = r"PC\User"
         instance.register("C:/应用 程序/Alarm.exe", "--scheduler")
         spec = instance.service.NewTask.return_value
         self.assertEqual(spec.Principal.LogonType, 3)
+        instance.folder.RegisterTaskDefinition.assert_called_once_with("task",spec,6,instance.user,None,3)
         self.assertEqual(spec.Settings.MultipleInstances, 2)
         self.assertFalse(spec.Settings.DisallowStartIfOnBatteries)
         self.assertFalse(spec.Settings.StopIfGoingOnBatteries)

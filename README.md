@@ -1,8 +1,17 @@
 # Feishu Alarm · 飞书闹钟
 
-这是一个 macOS 闹钟应用。到设定时间后，它通过 USB 和 ADB 点亮已授权的手机、打开飞书、等待、关闭飞书并熄屏。手动或定时运行都会尝试在本机保留现场截图，并支持可选的执行报告。
+支持 macOS，Windows 11 x64 版处于预览阶段。到设定时间后，它通过 USB 和 ADB 点亮已授权的手机、打开飞书、等待、关闭飞书并熄屏。手动或定时运行都会尝试在本机保留现场截图，并支持可选的执行报告。
 
-## 运行前
+## Windows 11 x64 预览版
+
+在 [Windows 构建记录](https://github.com/arron-ys/feishu-alarm/actions?query=branch%3Afeature%2Fwindows-preview)中选择全部通过的版本，登录 GitHub 后下载页面底部的 **Feishu-Alarm-windows-x64-preview**。解压外层文件，双击以 `-setup.exe` 结尾的安装包。也可以解压内层 `.zip` 到固定目录，双击其中的 `FeishuAlarm.exe`。两种方式均无需自行安装 Python。GitHub 的 Code → Download ZIP 只包含源码。
+
+- 首次运行在「设置 → 设备与后台」检查 USB 和登录任务。缺少 ADB 时可从该页打开 Google 官方下载页，解压 Windows Platform-Tools 后选择其目录。首次连接请在手机确认 USB 调试授权。
+- 安装包尚未签名。请核对随包的 `SHA256SUMS.txt`，遵守系统和单位安全策略。构建产物保留 14 天。当前没有正式 Release。
+- 调度按电脑本地时间执行。关窗后仍需保持用户登录、电脑唤醒和手机连接。安装版和免安装版共用当前 Windows 账户的本机数据。不会自动复制 Mac 的闹钟。先用临时闹钟验证，避免两台电脑同时承担同一预约。
+- 笔记本与台式机接入真实 USB 手机、锁屏与重登、实际打卡识别、发信与收件仍需分别验收。[Windows 使用说明](说明/定时动作说明.md#windows)包含邮箱、暂停、升级和卸载操作。
+
+## macOS 运行前
 
 1. 安装支持 Tkinter 的 [Python 3.11](https://www.python.org/downloads/macos/)（启动器使用 python.org 的标准安装路径），并在项目根目录安装 Pillow：
 
@@ -18,7 +27,7 @@
 
 执行报告默认关闭。启用后，手动和定时任务成功或失败都会尝试通过 macOS Mail 提交一封报告。两张有效验证图即使画面相同也各附一张，异常时可附现场图，无图时发送纯文字。启用时需填写收件邮箱，并配置 Mail 及所需的自动化权限。文档中的 `alarm@example.com` 仅为示例。
 
-识别「假勤」打卡提示和小窗按钮时使用 Mac 本地 Vision。需要可用的 Swift 工具链（Xcode 或命令行工具）。无法识别时仍会执行收尾并按设置提交报告，未知弹窗不会自动点击。
+macOS 识别「假勤」打卡提示和小窗按钮时使用本地 Vision。需要可用的 Swift 工具链（Xcode 或命令行工具）。无法识别时仍会执行收尾并按设置提交报告，未知弹窗不会自动点击。
 
 ## 文档与本机数据
 
@@ -30,10 +39,13 @@ Git 仓库包含产品设计稿、界面素材和应用图标。手机运行截�
 
 ## 测试
 
-在有图形会话的 Mac 上运行：
+在有图形会话的 Mac 上运行以下测试。
 
 ```sh
 /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 -m unittest discover -s tests -v
 ```
 
 测试使用临时数据和 ADB、Mail 替身，不操作真实手机或发送邮件。
+
+
+Windows 源码入口为 `windows_main.py`。安装依赖、构建和验收命令见 [Windows 工作流](.github/workflows/windows-preview.yml)。系统定时集成检查仅在临时 Windows 构建机上运行。手动执行或测试时请勿将本机数据放进源码目录提交。

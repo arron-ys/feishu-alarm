@@ -58,6 +58,8 @@ def query(adb, *args):
         raise CheckError("adb_timeout", "ADB 未在时限内响应。") from None
     except OSError:
         raise CheckError("adb_missing", "无法启动 ADB，请检查组件是否完整。") from None
+    if result.returncode == 1 and args[-4:] == ("shell", "pm", "path", PACKAGE) and not result.stderr.strip():
+        return ""
     if result.returncode:
         raise CheckError("adb_query", "ADB 查询失败，请检查连接并重新检测。")
     return result.stdout.decode("utf-8", "replace").strip()

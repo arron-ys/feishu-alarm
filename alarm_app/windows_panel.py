@@ -26,6 +26,7 @@ class WindowsPanel(Frame):
         self.device = StringVar(self, "待检查")
         self.detail = StringVar(self, "")
         self.pending = False
+        self.polls = 0
         self.results = queue.SimpleQueue()
         self.started = False
         Label(self, textvariable=self.state, fg=ACCENT, font=(FONT, -13), bg=BG).pack(anchor="w", pady=(0, 6))
@@ -58,6 +59,13 @@ class WindowsPanel(Frame):
                 self.device.set(value)
             else:
                 messagebox.showinfo("发件账户", value, parent=self.app.root)
+        self.polls += 1
+        if self.polls % 25 == 0 and not self.pending and self.state.get().endswith(
+                ("运行中", "执行中", "未运行", "响应超时", "排程检查失败")):
+            try:
+                self.state.set("定时后台 · " + background.health())
+            except OSError:
+                self.state.set("定时后台 · 未就绪")
         self.after(200, self.poll)
 
     def check(self, action="ensure", folder=None):
@@ -99,8 +107,11 @@ class WindowsPanel(Frame):
                          "响应超时": "后台未及时响应，请检查本机日志。"}.get(result, "")
             except Exception as exc:
                 result = "未就绪"
+                info = getattr(exc, "excepinfo", None)
+                number = info[-1] if info else getattr(exc, "hresult", None)
+                code = f"0x{number & 0xffffffff:08X}" if isinstance(number, int) else "系统错误"
                 extra = str(exc) if isinstance(exc, OSError) else (
-                    f"无法管理登录任务（{getattr(exc, 'hresult', '系统错误')}）。请检查任务计划程序和账户权限。")
+                    f"无法管理登录任务（{code}）。请检查任务计划程序和账户权限。")
             self.results.put(("control", result, extra))
 
         threading.Thread(target=work, daemon=action in ("login", "device")).start()
