@@ -20,7 +20,8 @@ def user_root():
     local = Path(os.environ["LOCALAPPDATA"])
     if not local.is_absolute():
         raise OSError("无法确定当前用户的本地数据目录。")
-    return local / "FeishuAlarm"
+    # Temporary/redirected profile paths may use a Windows 8.3 alias.
+    return local.resolve() / "FeishuAlarm"
 
 
 def acquire(handle, *, wait=True, timeout=None):

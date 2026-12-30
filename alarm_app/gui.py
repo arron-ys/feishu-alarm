@@ -63,8 +63,8 @@ class AlarmApp:
         self._manual_busy = False
         self._detail_run_id = None
         self._messages = queue.SimpleQueue()
-        if self.root.tk.call("tk", "windowingsystem") == "aqua":
-            # Aqua can remap an unchanged page without exposing its children.
+        if self.root.tk.call("tk", "windowingsystem") in ("aqua", "win32"):
+            # Tk can remap an unchanged page without exposing its children.
             # Canvas window items (cards, details) map later than their parent.
             self.root.bind("<Map>", self._on_map, add="+")
         self._build()
@@ -223,7 +223,7 @@ class AlarmApp:
         heading = "暂无已启用的闹钟"
         if upcoming:
             when = upcoming.planned
-            date = "今天" if when.date() == now.date() else when.strftime("%m月%d日")
+            date = "今天" if when.date() == now.date() else f"{when.month:02d}月{when.day:02d}日"
             heading = date + " " + when.strftime("%H:%M:%S" if upcoming.minutes else "%H:%M")
         if WINDOWS and self.windows.started:
             state = self.windows.state.get().split(" · ")[-1]

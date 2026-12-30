@@ -1,5 +1,7 @@
 """Packaged smoke check. Run with a disposable LOCALAPPDATA and synthetic USB only."""
 from datetime import datetime
+import json
+import os
 from pathlib import Path
 
 from alarm_app import devices, scheduler, store
@@ -44,7 +46,7 @@ class Simulator:
 
 
 def check(temp):
-    if store.ROOT != (temp / "FeishuAlarm") or store.ROOT.exists():
+    if store.ROOT != (temp.resolve() / "FeishuAlarm") or store.ROOT.exists():
         return 10
     simulator = Simulator()
     devices.select = lambda: ("fake", "TEST", "USB")
@@ -65,6 +67,12 @@ def check(temp):
     scheduler.tick()
     scheduler.tick()
     summary = latest_summary()
+    if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_TEMP"):
+        # Only the synthetic run has been loaded. Do not print user paths or message contents.
+        info = {k: summary.get(k) for k in ("status", "captures")}
+        info["steps"] = {key: [step["status"], step.get("code")] for key, step in summary.get("steps", {}).items()}
+        info.update(starts=simulator.starts, captures_attempted=simulator.captures, asleep=simulator.asleep)
+        (Path(os.environ["RUNNER_TEMP"]) / "feishu-ci.json").write_text(json.dumps(info), encoding="utf-8")
     if simulator.starts != 1 or simulator.captures != 4 or not simulator.asleep:
         return 11
     if summary.get("status") != "ok" or summary["captures"]["verified"] != 2:

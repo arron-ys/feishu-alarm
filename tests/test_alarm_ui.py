@@ -33,6 +33,9 @@ class AlarmWindowTest(unittest.TestCase):
             self.addCleanup(change.stop)
         store.save_settings({"email_to": "alarm@example.com", "email_enabled": True, "debug_screenshots": True})
         self.app = gui.AlarmApp()
+        self.callback_errors = []
+        self.app.root.report_callback_exception = lambda typ, exc, tb: self.callback_errors.append(exc)
+        self.addCleanup(self.assertEqual, self.callback_errors, [])
         self.addCleanup(delattr, self, "app")
         self.addCleanup(self.app.close)
         self.app.root.update()

@@ -1,7 +1,11 @@
 $ErrorActionPreference = "Stop"
 function Invoke-CheckedApp([string]$Path, [string]$Arguments) {
+    Write-Host "Validating $Path $Arguments"
+    $report = Join-Path $env:RUNNER_TEMP "feishu-ci.json"
+    if (Test-Path $report) { Remove-Item -LiteralPath $report }
     $proc = Start-Process -FilePath $Path -ArgumentList $Arguments -PassThru
     if (!$proc.WaitForExit(150000)) { throw "Application did not finish within 150s" }
+    if (Test-Path $report) { Get-Content -LiteralPath $report }
     if ($proc.ExitCode -ne 0) { throw "Application failed with exit code $($proc.ExitCode)" }
 }
 $installer = (Get-ChildItem release/*-setup.exe).FullName

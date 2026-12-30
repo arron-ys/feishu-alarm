@@ -58,6 +58,9 @@ if __name__ == "__main__":
             import ctypes
             ctypes.windll.user32.MessageBoxW(None, "无法打开飞书闹钟，请检查安装和本机数据目录。\n" + type(exc).__name__,
                                              "飞书闹钟", 16)
+        elif os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_TEMP"):
+            import traceback
+            (Path(os.environ["RUNNER_TEMP"]) / "feishu-ci.json").write_text(traceback.format_exc(), encoding="utf-8")
         elif sys.stderr:
             import traceback
             traceback.print_exc()
