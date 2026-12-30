@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import fcntl
+from alarm_app.runtime import WINDOWS, acquire, write_json
 import json
 import os
 import re
-import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -63,6 +62,23 @@ ERRORS = {
     "timeout": "检查卡住的步骤、USB 连接或 Mail 状态。",
     "process_exit": "查看该步骤的错误输出和脚本退出码。",
 }
+if WINDOWS:
+    ERRORS.update(
+        missed="检查调度日志和电脑的睡眠状态。",
+        launch_error="检查应用安装是否完整及本机目录权限。",
+        adb_missing="请在设置中选择完整的 Platform-Tools 目录。",
+        shot_write="检查截图目录的写入权限和电脑存储空间。",
+        mail_attachments="检查本次截图是否完整且可读。",
+        mail_unconfirmed="提交结果未知，请先核对收件箱，避免重复发送。",
+        mail_submit="检查发件服务器、网络和加密连接。",
+        mail_account="请在设置中配置发件账户和授权码。",
+        mail_auth="检查发件账户和 SMTP 授权码。",
+        mail_refused="检查收件地址及发件服务商限制。",
+        mail_timeout="检查网络与邮件服务器状态。",
+        wireless="请使用 USB 数据线连接一台手机。",
+    )
+    STEPS["launch"] = "启动手机任务"
+
 RUN_ID = re.compile(r"\d{4}-\d{2}-\d{2}-[0-9a-f]{32}\Z")
 PRIVATE = (
     (re.compile(r"[\w.+%-]+@[\w.-]+\.[\w-]+"), "[邮箱已隐藏]"),
@@ -104,19 +120,6 @@ def read_json(path: Path) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def write_json(path: Path, value: dict) -> None:
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8", delete=False) as file:
-        temp = Path(file.name)
-        try:
-            json.dump(value, file, ensure_ascii=False, indent=2)
-            file.write("\n")
-            file.flush()
-            os.fsync(file.fileno())
-            os.replace(temp, path)
-        finally:
-            temp.unlink(missing_ok=True)
-
-
 def read_summary(run_id: str) -> dict:
     return read_json(run_directory(run_id) / "summary.json")
 
@@ -127,7 +130,7 @@ def latest_summary() -> dict:
 
 def remember_latest(summary: dict) -> None:
     with (log_root() / ".latest.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        acquire(lock, timeout=5)
         previous = latest_summary()
         if summary["finished_at"] >= previous.get("finished_at", ""):
             write_json(log_root() / "latest.json", summary)
@@ -156,7 +159,7 @@ class RunLog:
             self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             self._owner = (self.directory / ".owner.lock").open("a")
             try:
-                fcntl.flock(self._owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquire(self._owner, wait=False)
             except BlockingIOError:
                 self.duplicate = True
                 return self
@@ -276,7 +279,7 @@ def recover_interrupted():
         directory = run_directory(marker.name)
         with (directory / ".owner.lock").open("a") as lock:
             try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquire(lock, wait=False)
             except BlockingIOError:
                 continue
             summary = read_summary(marker.name)

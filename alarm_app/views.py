@@ -3,7 +3,7 @@
 from tkinter import Entry, Frame, Label
 
 from alarm_app.appearance import (
-    ACCENT, BG, CARD, CARD_OFF, DIM, EDGE, EDIT, FIELD, FONT, MUTED, PANEL, RED, TEXT, Surface,
+    ACCENT, BG, CARD, CARD_OFF, DIM, EDGE, EDIT, FIELD, DIGITS, FONT, MUTED, PANEL, RED, TEXT, Surface,
 )
 from alarm_app.store import alarm_range, format_days, format_time
 
@@ -102,7 +102,7 @@ class AlarmCard(Surface):
         on = self.alarm["enabled"]
         self.panel(0, 0, w, h, PANEL if on else CARD_OFF, ACCENT if self.focus_get() == self else EDGE)
         self.text(17, 38, format_time(self.alarm), 43, TEXT if on else DIM,
-                  family="Helvetica Neue")
+                  family=DIGITS)
         repeat = format_days(self.alarm["days"])
         if self.alarm["days"]:
             minutes = alarm_range(self.alarm)

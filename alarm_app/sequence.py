@@ -1,6 +1,6 @@
 """手动和定时任务共用的手机执行入口。"""
 
-import fcntl
+from alarm_app.runtime import WINDOWS, acquire, RESOURCES
 import hashlib
 import re
 import os
@@ -18,7 +18,7 @@ from alarm_app.report import attendance_notice, classify, compose
 from alarm_app.run_log import STEPS, RunLog, pending_step, redact
 from scripts.feishu_capture import SNAPSHOTS
 
-SEQUENCE_SCRIPT = store.ROOT / "scripts" / "feishu-sequence.sh"
+SEQUENCE_SCRIPT = RESOURCES / "scripts" / "feishu-sequence.sh"
 MAIL_TIMEOUT = 20
 
 
@@ -81,7 +81,7 @@ def execute_on_phone(journal, wait_seconds, alarm_name, settings, wait_for_phone
     store.ensure_data_dir()
     with (store.DATA_DIR / "sequence.lock").open("a") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX if wait_for_phone else fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquire(lock, wait=wait_for_phone, timeout=120 if WINDOWS else None)
         except BlockingIOError:
             journal.event("queue", "busy", "busy", "手机正在执行另一项任务。")
             return "busy", None
@@ -92,6 +92,10 @@ def execute_on_phone(journal, wait_seconds, alarm_name, settings, wait_for_phone
         if os.environ.get("FEISHU_ALARM_DRY_RUN") == "1":
             journal.event("launch", "skipped", observed="测试运行，未启动手机脚本")
             return "ok", 0
+
+        if WINDOWS:
+            from alarm_app.phone import execute
+            return execute(journal, wait_seconds, settings["debug_screenshots"] or settings["email_enabled"])
 
         command = [str(SEQUENCE_SCRIPT), "--wait", str(wait_seconds), "--alarm-name", alarm_name, "--report-verification"]
         if settings["debug_screenshots"] or settings["email_enabled"]:
@@ -215,6 +219,9 @@ def submit_report(journal, recipient):
         return False
     subject, body, paths = compose(journal.summary)
     journal.event("mail", "started", observed=f"正在准备执行报告，计划附图 {len(paths)} 张。")
+    if WINDOWS:
+        from alarm_app.smtp_report import submit
+        return submit(journal, recipient, subject, body, paths)
     args = [str(store.ROOT / "scripts/send-screenshots-mail.sh"), "--report", recipient, subject, body, *paths]
     try:
         result = subprocess.run(args, cwd=store.ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

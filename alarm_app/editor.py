@@ -4,7 +4,7 @@ from datetime import datetime
 from tkinter import Entry, Frame, Label, StringVar
 
 from alarm_app.appearance import (
-    ACCENT, BG, EDGE, FIELD, FONT, INK, MUTED, RED, TEXT, Action, Surface,
+    ACCENT, BG, EDGE, FIELD, DIGITS, FONT, INK, MUTED, RED, TEXT, Action, Surface,
 )
 from alarm_app.store import DAY_LABELS, FLOAT_MINUTES, alarm_range, once_slot
 
@@ -42,7 +42,7 @@ class Field(Surface):
         self.entry = Entry(self, textvariable=self.value, bd=0, highlightthickness=0,
                            relief="flat", bg=FILL, fg=TEXT, insertbackground=ACCENT,
                            selectbackground="#37577e", selectforeground=TEXT,
-                           font=("Helvetica Neue", -56) if limit else (FONT, -15),
+                           font=(DIGITS, -56) if limit else (FONT, -15),
                            justify="center" if limit else "right")
         if limit:
             self.configure(width=112)
@@ -157,7 +157,7 @@ class AlarmEditor(Frame):
         clock.pack(pady=(4, 0), expand=True)
         self.hour = Field(clock, skin, self.save, 24)
         self.hour.pack(side="left")
-        Label(clock, text=":", font=("Helvetica Neue", -39), fg=ACCENT, bg=BG).pack(side="left", padx=10)
+        Label(clock, text=":", font=(DIGITS, -39), fg=ACCENT, bg=BG).pack(side="left", padx=10)
         self.minute = Field(clock, skin, self.save, 60)
         self.minute.pack(side="left")
         self.error = Label(self, font=(FONT, -12), bg=BG, fg=RED)

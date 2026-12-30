@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import xml.etree.ElementTree as ET
 
 DOCK = "com.huawei.hwdockbar"
@@ -20,6 +21,9 @@ class Label:
 
 
 def recognize(png, timeout=3):
+    if sys.platform == "win32":
+        from alarm_app import windows_ocr
+        return windows_ocr.recognize(png, timeout)
     if timeout <= 0 or not SCRIPT.is_file() or not Path("/usr/bin/swift").is_file():
         return []
     try:

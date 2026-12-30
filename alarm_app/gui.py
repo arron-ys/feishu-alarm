@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""飞书闹钟的 Mac 桌面窗口。"""
+"""飞书闹钟的 桌面窗口。"""
 
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import subprocess
 import sys
@@ -19,6 +20,7 @@ APP_ICON = ROOT / "飞书闹钟.app" / "Contents" / "Resources" / "AppIcon.png"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from alarm_app.runtime import WINDOWS, HIDDEN
 from alarm_app.appearance import ACCENT, BG, CARD, EDGE, FONT, MUTED, TAB_BG, TEXT, Action, Skin
 from alarm_app.run_log import STEPS, latest_summary, read_summary, run_directory
 from alarm_app.sequence import run_sequence
@@ -38,6 +40,10 @@ class AlarmApp:
         self.root.geometry("420x720")
         self.root.minsize(400, 640)
         self.root.configure(bg=BG)
+        if WINDOWS:
+            icon = Path(__file__).with_name("assets") / "app.ico"
+            if icon.is_file():
+                self.root.iconbitmap(default=str(icon))
         if sys.platform == "darwin":
             self.root.tk.call("tk", "appname", "飞书闹钟")
             try:
@@ -57,8 +63,8 @@ class AlarmApp:
         self._manual_busy = False
         self._detail_run_id = None
         self._messages = queue.SimpleQueue()
-        if self.root.tk.call("tk", "windowingsystem") == "aqua":
-            # Aqua can remap an unchanged page without exposing its children.
+        if self.root.tk.call("tk", "windowingsystem") in ("aqua", "win32"):
+            # Tk can remap an unchanged page without exposing its children.
             # Canvas window items (cards, details) map later than their parent.
             self.root.bind("<Map>", self._on_map, add="+")
         self._build()
@@ -109,6 +115,10 @@ class AlarmApp:
                                             self.set_debug_screenshots, self.set_email_enabled,
                                             self.save_email_address)
         self.settings_panel.pack(fill="x", padx=22)
+        if WINDOWS:
+            from alarm_app.windows_panel import WindowsPanel
+            self.windows = WindowsPanel(settings, self)
+            self.windows.pack(fill="x", padx=22, pady=(12, 0))
         self.guide_link = GuideLink(settings, self.skin, lambda: self.show_page("guide"))
         self.guide_link.pack(fill="x", padx=22, pady=(14, 0))
 
@@ -213,8 +223,12 @@ class AlarmApp:
         heading = "暂无已启用的闹钟"
         if upcoming:
             when = upcoming.planned
-            date = "今天" if when.date() == now.date() else when.strftime("%m月%d日")
+            date = "今天" if when.date() == now.date() else f"{when.month:02d}月{when.day:02d}日"
             heading = date + " " + when.strftime("%H:%M:%S" if upcoming.minutes else "%H:%M")
+        if WINDOWS and self.windows.started:
+            state = self.windows.state.get().split(" · ")[-1]
+            if state not in ("运行中", "执行中"):
+                heading = "后台" + state
         if self._manual_busy:
             self._detail_run_id = None
             self.header.update_status((heading, "手动执行", "执行中"))
@@ -265,7 +279,7 @@ class AlarmApp:
         Label(detail, text=summary["label"], bg=BG, fg=TEXT, font=(FONT, 21, "bold")).pack(anchor="w", padx=20, pady=(18, 10))
         footer = Frame(detail, bg=BG)
         footer.pack(side="bottom", fill="x", padx=20, pady=12)
-        Action(footer, self.skin, "在 Finder 中显示日志", lambda: self.reveal_run_log(run_id, detail), "book").pack(fill="x")
+        Action(footer, self.skin, ("在资源管理器中显示日志" if WINDOWS else "在 Finder 中显示日志"), lambda: self.reveal_run_log(run_id, detail), "book").pack(fill="x")
         content = Frame(detail, bg=CARD)
         content.pack(fill="both", expand=True, padx=20)
         scroll = Scrollbar(content)
@@ -305,7 +319,7 @@ class AlarmApp:
                 body.insert("end", f"{stamp}  {STEPS[key]}  ")
                 if path:
                     body.tag_configure(key, foreground=ACCENT, underline=True)
-                    body.tag_bind(key, "<Button-1>", lambda _, p=path: subprocess.Popen(["/usr/bin/open", str(p)]))
+                    body.tag_bind(key, "<Button-1>", lambda _, p=path: os.startfile(p) if WINDOWS else subprocess.Popen(["/usr/bin/open", str(p)]))
                     body.insert("end", "查看\n", key)
                 else:
                     body.insert("end", "文件不可用\n")
@@ -329,7 +343,10 @@ class AlarmApp:
     def reveal_run_log(self, run_id, parent):
         path = run_directory(run_id) / "summary.json"
         if path.is_file():
-            subprocess.Popen(["/usr/bin/open", "-R", str(path)])
+            if WINDOWS:
+                subprocess.Popen([str(Path(os.environ["SystemRoot"]) / "explorer.exe"), "/select,", str(path)], **HIDDEN)
+            else:
+                subprocess.Popen(["/usr/bin/open", "-R", str(path)])
         else:
             messagebox.showwarning("执行详情", "找不到这次的诊断日志。", parent=parent)
 
@@ -375,7 +392,11 @@ class AlarmApp:
         self.root.destroy()
 
     def set_enabled(self, alarm_id: str, enabled: bool) -> None:
-        alarms = load_alarms()
+        try:
+            alarms = load_alarms(strict=True)
+        except (OSError, ValueError, TypeError, KeyError):
+            messagebox.showerror("无法保存", "无法读取已有闹钟。", parent=self.root)
+            return
         for alarm in alarms:
             if alarm["id"] == alarm_id:
                 if enabled and not alarm["days"] and not alarm["enabled"]:
@@ -393,7 +414,11 @@ class AlarmApp:
     def delete_alarm(self, alarm: dict) -> None:
         if not messagebox.askyesno("删除闹钟", f"删除 {format_time(alarm)} 这个闹钟？"):
             return
-        alarms = [item for item in load_alarms() if item["id"] != alarm["id"]]
+        try:
+            alarms = [item for item in load_alarms(strict=True) if item["id"] != alarm["id"]]
+        except (OSError, ValueError, TypeError, KeyError):
+            messagebox.showerror("无法保存", "无法读取已有闹钟。", parent=self.root)
+            return
         save_alarms(alarms)
         self.refresh(reload=True)
 
@@ -474,7 +499,11 @@ class AlarmApp:
 
 
 def main() -> None:
-    AlarmApp().run()
+    if WINDOWS:
+        from windows_main import main as windows_start
+        windows_start()
+    else:
+        AlarmApp().run()
 
 
 if __name__ == "__main__":

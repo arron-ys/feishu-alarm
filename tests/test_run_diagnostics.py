@@ -2,7 +2,6 @@
 
 import json
 import os
-import runpy
 import shutil
 import subprocess
 import sys
@@ -14,11 +13,10 @@ from unittest.mock import Mock, patch
 
 from alarm_app import run_log, scheduler, sequence, store
 
-PROJECT = store.ROOT
+from scripts import feishu_foreground
+PROJECT = Path(__file__).resolve().parents[1]
 SCRIPT = sequence.SEQUENCE_SCRIPT
-with patch.dict(sys.modules, feishu_capture=sys.modules["scripts.feishu_capture"],
-                feishu_vision=sys.modules["scripts.feishu_vision"]):
-    FOREGROUND = runpy.run_path(str(SCRIPT.with_name("feishu-foreground.py")))
+FOREGROUND = vars(feishu_foreground)
 ADB = r'''#!/bin/zsh
 if [[ "$1" == "-s" ]]; then
   [[ "$2" == "PRIVATE-SERIAL" ]] || exit 90
@@ -204,6 +202,7 @@ class ForegroundTest(unittest.TestCase):
         )
 
 
+@unittest.skipUnless(sys.platform == "darwin", "Zsh and Mail fixtures require macOS")
 class DiagnosticTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="Feishu Alarm ")
@@ -214,6 +213,7 @@ class DiagnosticTest(unittest.TestCase):
         self.script = self.root / "scripts" / SCRIPT.name
         shutil.copy2(SCRIPT, self.script)
         shutil.copy2(SCRIPT.with_name("feishu-foreground.py"), self.script.with_name("feishu-foreground.py"))
+        shutil.copy2(SCRIPT.with_name("feishu_foreground.py"), self.script.with_name("feishu_foreground.py"))
         shutil.copy2(SCRIPT.with_name("feishu_capture.py"), self.script.with_name("feishu_capture.py"))
         shutil.copy2(SCRIPT.with_name("feishu_vision.py"), self.script.with_name("feishu_vision.py"))
         shutil.copy2(PROJECT / "alarm_app/assets/mobius.png", self.root / "fixture.png")

@@ -1,5 +1,6 @@
 """靛蓝极光的绘图资源及可用鼠标、键盘操作的控件。"""
 
+from alarm_app.runtime import WINDOWS
 from functools import lru_cache
 from math import cos, radians, sin
 from pathlib import Path
@@ -21,7 +22,8 @@ EDGE = "#344764"
 TAB_BG = "#121c2d"
 FIELD = "#111d31"
 INK = "#102243"
-FONT = "PingFang SC"
+FONT = "Microsoft YaHei UI" if WINDOWS else "PingFang SC"
+DIGITS = "Segoe UI" if WINDOWS else "Helvetica Neue"
 PRIMARY = ((0, "#9ae5ff"), (.47, "#a7ccff"), (1, "#b9b5ff"))
 PANEL = ((0, "#1b2c48"), (.56, "#16263e"), (1, "#18263d"))
 SWITCH = ((0, "#6881fa"), (1, "#83c1ff"))

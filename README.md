@@ -27,7 +27,9 @@
 
 两种版本任选一种，均无需安装 Python。打开「设置 → 设备与后台」，选择已完整解压的 [Windows Platform-Tools](https://developer.android.com/tools/releases/platform-tools) 目录。用 USB 连接手机，开启 USB 调试并授权这台电脑。定时运行期间请保持 Windows 已登录、电脑唤醒、手机连接。
 
-预览包尚未签名，Windows 连接真实手机的完整流程仍待验证。请先用临时闹钟测试，Mac 上的闹钟不会自动同步。
+预览包尚未签名，请用随包的 `SHA256SUMS.txt` 核对文件。Windows 连接真实手机的完整流程仍待验证。Mac 上的闹钟不会自动同步。请先用临时闹钟测试，避免两台电脑重复执行同一任务。
+
+定时任务按电脑本地时间执行。安装版和免安装版共用当前 Windows 账户的数据。邮箱设置、后台暂停与恢复、升级和卸载请看 [Windows 使用说明](说明/定时动作说明.md#windows-预览版)。
 
 ## macOS 运行前
 
@@ -45,7 +47,7 @@
 
 执行报告默认关闭。启用后，手动和定时任务成功或失败都会尝试通过 macOS Mail 提交一封报告。两张有效验证图即使画面相同也各附一张，异常时可附现场图，无图时发送纯文字。启用时需填写收件邮箱，并配置 Mail 及所需的自动化权限。文档中的 `alarm@example.com` 仅为示例。
 
-识别「假勤」打卡提示和小窗按钮时使用 Mac 本地 Vision。需要可用的 Swift 工具链（Xcode 或命令行工具）。无法识别时仍会执行收尾并按设置提交报告，未知弹窗不会自动点击。
+macOS 识别「假勤」打卡提示和小窗按钮时使用本地 Vision。需要可用的 Swift 工具链（Xcode 或命令行工具）。无法识别时仍会执行收尾并按设置提交报告，未知弹窗不会自动点击。
 
 ## 文档与本机数据
 
@@ -57,10 +59,13 @@ Git 仓库包含产品设计稿、界面素材和应用图标。手机运行截�
 
 ## 测试
 
-在有图形会话的 Mac 上运行：
+在有图形会话的 Mac 上运行以下测试。
 
 ```sh
 /Library/Frameworks/Python.framework/Versions/3.11/bin/python3 -m unittest discover -s tests -v
 ```
 
 测试使用临时数据和 ADB、Mail 替身，不操作真实手机或发送邮件。
+
+
+Windows 源码入口为 `windows_main.py`。安装依赖、构建和验收命令见 [Windows 工作流](.github/workflows/windows-preview.yml)。系统定时集成检查仅在临时 Windows 构建机上运行。手动执行或测试时请勿将本机数据放进源码目录提交。

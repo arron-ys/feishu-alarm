@@ -1,6 +1,7 @@
 """桌面窗口回归。数据固定在临时目录，手机动作使用替身。"""
 
-import fcntl
+from alarm_app.runtime import acquire
+import sys
 import gc
 import tempfile
 import unittest
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 from alarm_app import gui, sequence, store
 from alarm_app.editor import window_text
+from alarm_app.run_log import RunLog
 
 
 class AlarmWindowTest(unittest.TestCase):
@@ -32,6 +34,9 @@ class AlarmWindowTest(unittest.TestCase):
             self.addCleanup(change.stop)
         store.save_settings({"email_to": "alarm@example.com", "email_enabled": True, "debug_screenshots": True})
         self.app = gui.AlarmApp()
+        self.callback_errors = []
+        self.app.root.report_callback_exception = lambda typ, exc, tb: self.callback_errors.append(exc)
+        self.addCleanup(self.assertEqual, self.callback_errors, [])
         self.addCleanup(delattr, self, "app")
         self.addCleanup(self.app.close)
         self.app.root.update()
@@ -102,8 +107,13 @@ class AlarmWindowTest(unittest.TestCase):
     def test_tab_round_trips_repaint_nested_widgets(self):
         app = self.app
         store.save_alarms([store.default_alarm()])
+        # Use a genuine isolated history entry. The periodic refresh correctly
+        # hides the link when only its visible state has been forced on.
+        with RunLog("临时记录", "manual") as journal:
+            journal.finish("ok")
         app.refresh(reload=True)
-        app.header.update_status(app.header.state, details=True)
+        app._refresh_header()
+        self.assertTrue(app.header.details_visible)
         app.root.update()
         card = app.list_frame.winfo_children()[0]
         targets = {
@@ -285,6 +295,7 @@ class AlarmWindowTest(unittest.TestCase):
             app._tick_ui()
         return warning
 
+    @unittest.skipUnless(sys.platform == "darwin", "Mac shell arguments")
     def test_manual_action_uses_settings_and_persists_result(self):
         app = self.app
         store.save_state({"last_result": {"finished_at": "2026-12-22 08:58:00", "label": "早上闹钟", "ok": False}})
@@ -323,6 +334,7 @@ class AlarmWindowTest(unittest.TestCase):
         app._refresh_header()
         self.assertIn("新的定时闹钟", app.header.state[1])
 
+    @unittest.skipUnless(sys.platform == "darwin", "Mac shell arguments")
     def test_manual_action_reports_verification_failure(self):
         store.save_settings({"email_to": "alarm@example.com", "email_enabled": True, "debug_screenshots": False})
         with patch.object(gui.messagebox, "askyesno", return_value=True), patch.object(
@@ -340,7 +352,7 @@ class AlarmWindowTest(unittest.TestCase):
 
     def test_manual_action_does_not_overlap_existing_run(self):
         with (store.DATA_DIR / "sequence.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            acquire(lock)
             with patch.object(gui.messagebox, "askyesno", return_value=True), patch.object(sequence.subprocess, "Popen") as run:
                 self.app.run_now()
                 self.finish_manual_action().assert_called_once()

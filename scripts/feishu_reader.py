@@ -3,12 +3,9 @@
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-import fcntl
 from io import BytesIO
 from pathlib import Path
 import re
-import runpy
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,16 +13,14 @@ import time
 
 from PIL import Image
 
-from alarm_app import store
+from alarm_app import devices, store
+from alarm_app.runtime import acquire
 from scripts.reader_page import CHAT, PACKAGE, Page, Stop
 from scripts.reader_history import History
 
-# The foreground helper is also a standalone script with a sibling import.
-sys.path.insert(0, str(Path(__file__).parent.resolve()))
-try:
-    fg = runpy.run_path(str(Path(__file__).with_name("feishu-foreground.py")))
-finally:
-    sys.path.pop(0)
+from scripts import feishu_foreground
+
+fg = vars(feishu_foreground)
 CheckError = fg["CheckError"]
 CaptureError = fg["CaptureError"]
 ACTIVITY = PACKAGE + "/.main.app.MainActivity"
@@ -47,7 +42,7 @@ def exclusive():
     store.ensure_data_dir()
     with (store.DATA_DIR / "sequence.lock").open("a") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            acquire(lock, wait=False)
         except BlockingIOError:
             raise Stop("手机正在执行其他任务。") from None
         now = datetime.now()
@@ -60,13 +55,11 @@ def exclusive():
 
 class Reader:
     def __init__(self, directory):
-        adb = store.ROOT / "tools/platform-tools/adb"
-        if not adb.exists():
-            adb = shutil.which("adb")
-        if not adb:
-            raise Stop("未找到 ADB。")
-        listing = subprocess.check_output([adb, "devices", "-l"], text=True, timeout=5)
-        self.phone = fg["Recovery"](adb, target(listing), ACTIVITY, directory, total=LIMIT)
+        try:
+            adb, serial, _ = devices.select()
+        except CheckError as exc:
+            raise Stop(exc.text) from exc
+        self.phone = fg["Recovery"](adb, serial, ACTIVITY, directory, total=LIMIT)
         self.directory = directory
         self.number = 0
         self.sleep_after = self.close_after = False

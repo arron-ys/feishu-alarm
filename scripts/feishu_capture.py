@@ -82,4 +82,4 @@ def save_png(data, directory: Path, step, fallback: Path | None = None):
                     temporary.unlink(missing_ok=True)
                 except OSError:
                     pass
-    raise CaptureError("shot_write", "Mac 无法写入截图目录，请检查存储空间或写入权限。")
+    raise CaptureError("shot_write", "电脑无法写入截图目录，请检查存储空间或写入权限。")

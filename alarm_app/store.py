@@ -3,11 +3,9 @@
 
 from __future__ import annotations
 
-import fcntl
+from alarm_app.runtime import acquire, user_root, write_json
 import json
-import os
 import random
-import tempfile
 import uuid
 from copy import deepcopy
 from dataclasses import dataclass
@@ -15,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = user_root()
 HOLD_SECONDS = 30
 FLOAT_MINUTES = (5, 10, 15, 20, 30)
 DATA_DIR = ROOT / "data"
@@ -41,16 +39,7 @@ def ensure_data_dir() -> None:
 
 def _atomic_write(path: Path, payload: Any) -> None:
     ensure_data_dir()
-    fd, tmp_name = tempfile.mkstemp(prefix=path.name, dir=str(DATA_DIR))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-        os.replace(tmp_name, path)
-    except Exception:
-        if os.path.exists(tmp_name):
-            os.remove(tmp_name)
-        raise
+    write_json(path, payload)
 
 
 def default_alarm() -> dict[str, Any]:
@@ -320,7 +309,7 @@ def occurrences(alarms, now, *, since=None):
     ensure_data_dir()
     path = DATA_DIR / "alarm-plans.json"
     with (DATA_DIR / "alarm-plans.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        acquire(lock, timeout=5)
         previous = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         cutoff = (now - timedelta(days=9)).isoformat()
         cache = {k: v for k, v in previous.items() if v["planned"] >= cutoff}
