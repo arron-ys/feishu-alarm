@@ -1,8 +1,35 @@
 # Feishu Alarm · 飞书闹钟
 
-这是一个 macOS 闹钟应用。到设定时间后，它通过 USB 和 ADB 点亮已授权的手机、打开飞书、等待、关闭飞书并熄屏。手动或定时运行都会尝试在本机保留现场截图，并支持可选的执行报告。
+飞书闹钟支持 macOS，另有 Windows 11 x64 预览版。到设定时间后，它通过 USB 和 ADB 点亮已授权的手机、打开飞书、等待、关闭飞书并熄屏。手动或定时运行都会尝试在本机保留现场截图，并支持可选的执行报告。
 
-## 运行前
+## Windows 11 x64 预览版下载
+
+**[登录 GitHub 后下载安装版和免安装版（同一个 ZIP）](https://github.com/arron-ys/feishu-alarm/actions/runs/52675526661/artifacts/18210181244)** · [查看这次构建](https://github.com/arron-ys/feishu-alarm/actions/runs/52675526661)
+
+目前还没有发布正式版，首页右侧的 **Releases** 为空。预览包放在 **Actions** 里。绿色 **Code → Download ZIP** 下载的是源代码。
+
+### 从仓库首页找到安装包
+
+1. 登录 GitHub，在仓库首页顶部点击 **Actions**。
+2. 用 **Branch** 筛选 `feature/windows-preview`，也可以直接打开 [Windows 构建列表](https://github.com/arron-ys/feishu-alarm/actions?query=branch%3Afeature%2Fwindows-preview)。
+3. 点击带绿色对勾的构建标题。0.1.0 预览版对应提交 `0fbe160`，标题以「修正 Windows 凭据写入类型」开头。
+4. 在 **Summary** 页面滚到下方的 **Artifacts**，点击 **Feishu-Alarm-windows-x64-preview** 下载。解压下载的 ZIP，就能看到下面三个文件。
+
+| 文件 | 怎么用 |
+| --- | --- |
+| `Feishu-Alarm-0.1.0-preview-windows-x64-setup.exe` | **推荐安装版**，双击后按提示安装 |
+| `Feishu-Alarm-0.1.0-preview-windows-x64.zip` | 免安装版，完整解压到固定目录后双击 `FeishuAlarm.exe` |
+| `SHA256SUMS.txt` | 用于核对两个文件的 SHA-256 校验值 |
+
+预览包保留 14 天。上方链接预计于北京时间 2027 年 1 月 13 日 12:04 到期。若显示 **Expired**，请回到构建列表找更新且仍有下载文件的成功记录。若全部过期，需等待重新构建。
+
+### 首次启动
+
+两种版本任选一种，均无需安装 Python。打开「设置 → 设备与后台」，选择已完整解压的 [Windows Platform-Tools](https://developer.android.com/tools/releases/platform-tools) 目录。用 USB 连接手机，开启 USB 调试并授权这台电脑。定时运行期间请保持 Windows 已登录、电脑唤醒、手机连接。
+
+预览包尚未签名，Windows 连接真实手机的完整流程仍待验证。请先用临时闹钟测试，Mac 上的闹钟不会自动同步。
+
+## macOS 运行前
 
 1. 安装支持 Tkinter 的 [Python 3.11](https://www.python.org/downloads/macos/)（启动器使用 python.org 的标准安装路径），并在项目根目录安装 Pillow：
 
