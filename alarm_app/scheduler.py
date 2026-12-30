@@ -16,7 +16,7 @@ if str(ROOT) not in sys.path:
 from alarm_app.sequence import run_sequence, finish_verification  # noqa: E402
 from alarm_app.run_log import RunLog, read_summary, recover_interrupted, redact, scheduled_id  # noqa: E402
 from alarm_app.store import (  # noqa: E402
-    DATA_DIR, HOLD_SECONDS, load_settings,
+    DATA_DIR, HOLD_SECONDS, alarm_range, load_settings,
     format_time,
     load_alarms,
     load_state,
@@ -72,7 +72,7 @@ def is_current(expected, slot):
         if (alarm["hour"], alarm["minute"]) != (slot.hour, slot.minute):
             return False
         if alarm["days"]:
-            return slot.isoweekday() in alarm["days"]
+            return slot.isoweekday() in alarm["days"] and alarm_range(alarm) == alarm_range(expected)
         return alarm.get("once_at") == slot.isoformat(timespec="minutes")
     return False
 
@@ -104,7 +104,8 @@ def expire_once(state, alarms, now):
 
 
 def subscribed_slots(alarms):
-    return {alarm["id"]: [alarm["hour"], alarm["minute"], alarm["days"]] for alarm in alarms if alarm["enabled"]}
+    return {a["id"]: [a["hour"], a["minute"], a["days"], alarm_range(a) if a["days"] else 0]
+            for a in alarms if a["enabled"]}
 
 
 def checkpoint(state):
@@ -125,6 +126,8 @@ def expires(plan):
 
 
 def can_start(plan):
+    if plan.alarm["days"] and plan.minutes != alarm_range(plan.alarm):
+        return False
     if not is_current(plan.alarm, plan.original):
         return False
     # The phone lock may have become available inside the excluded minute.
@@ -149,7 +152,12 @@ def record_missed(state, now, alarms, plans=None):
             continue
         if not previous < expires(plan) <= now:
             continue
-        if slots.get(alarm["id"]) != observed.get(alarm["id"]):
+        current = slots.get(alarm["id"])
+        previous_slot = observed.get(alarm["id"])
+        # Older checkpoints predate per-alarm ranges.
+        if not current or previous_slot not in (current, current[:3]):
+            continue
+        if alarm["days"] and current[3] != plan.minutes:
             continue
         mark_untriggered(state, alarm, plan.original, previous, now, plan.planned, plan.minutes)
 

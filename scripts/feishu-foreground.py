@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from feishu_capture import CaptureError, save_png, validate_png
+from feishu_capture import CaptureError, SNAPSHOTS, save_png, validate_png
+from feishu_vision import DOCK, guide_target
 
 SETTINGS = "com.android.settings"
 LAUNCHERS = {"com.huawei.android.launcher", "com.android.launcher3"}
@@ -23,6 +24,7 @@ ACTIVITY = re.compile(r"(?m)^[ \t]*m(?:FocusedApp|CurrentApp)=[^\r\n]*? (" + COM
 BOUNDS = re.compile(r"\[(\d{1,5}),(\d{1,5})\]\[(\d{1,5}),(\d{1,5})\]")
 ROOT = Path(__file__).resolve().parents[1]
 MISSING_LINK = {"disconnected", "offline", "adb_timeout"}
+GUIDE_ACTIVITIES = {f"{DOCK}/{prefix}.DialogBootAnimationGuideActivity" for prefix in ("", DOCK)}
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,11 @@ class Focus:
     @property
     def usb_candidate(self):
         return self.owner == self.name == SETTINGS and self.kind == "SYSTEM_ALERT"
+
+    @property
+    def guide_candidate(self):
+        return (bool(self.token) and self.owner == DOCK and self.kind in APP_TYPES
+                and self.name in GUIDE_ACTIVITIES and self.activity in GUIDE_ACTIVITIES)
 
     @property
     def regular_app(self):
@@ -123,6 +130,7 @@ class Recovery:
         self.focus = Focus()
         self.launched = self.switched = self.restarted = False
         self.captures = set()
+        self.handle_guide = False
 
     def call(self, *args, timeout=3, binary=False, deadline=None):
         remaining = (self.deadline if deadline is None else deadline) - time.monotonic()
@@ -132,7 +140,9 @@ class Recovery:
             result = subprocess.run(
                 [*self.adb, *args], capture_output=True, timeout=min(timeout, remaining), check=False,
             )
-        except subprocess.TimeoutExpired:
+        except subprocess.TimeoutExpired as exc:
+            if binary:
+                raise CheckError("adb_timeout", f"超时前接收 {len(exc.stdout or b'')} 字节。") from None
             raise CheckError("adb_timeout", "ADB 未在时限内响应。") from None
         except OSError:
             raise CheckError("adb_command", "无法运行 ADB。") from None
@@ -167,8 +177,8 @@ class Recovery:
         power = self.call("shell", "dumpsys", "power", deadline=deadline)
         return re.search(r"(?m)^\s*mWakefulness=Awake\s*$", power) is not None
 
-    def capture_png(self, deadline):
-        data = self.call("exec-out", "screencap", "-p", binary=True, deadline=deadline)
+    def capture_png(self, deadline, timeout=3):
+        data = self.call("exec-out", "screencap", "-p", binary=True, deadline=deadline, timeout=timeout)
         captured_at = datetime.now().astimezone().isoformat(timespec="milliseconds")
         validate_png(data)
         return data, captured_at
@@ -178,30 +188,96 @@ class Recovery:
         location = "（备用目录）" if self.fallback is not None and path.parent == self.fallback else ""
         emit(step, "ok", text=f"已保存到本机{location}，{len(data)} 字节。", artifact=path, captured_at=captured_at)
 
-    def save_evidence(self, step, *, timeout=1.8):
+    def save_evidence(self, step, *, timeout=None):
         if step in self.captures:
             return False
         self.captures.add(step)
         emit(step, "started", text="尝试保留手机当前画面。")
+        if timeout is None:
+            timeout = 5 if step == "evidence_baseline" else 1.8
         try:
-            self.keep_capture(step, *self.capture_png(time.monotonic() + timeout), evidence=True)
+            frame = self.capture_png(min(self.deadline, time.monotonic() + timeout), timeout=timeout)
+            self.keep_capture(step, *frame, evidence=True)
             return True
         except (CaptureError, CheckError) as exc:
-            emit(step, "failed", exc.code, exc.text, getattr(exc, "rc", None))
+            reason = (f"截图命令超时（上限 {timeout:g} 秒）。" if exc.code == "adb_timeout" else "") + exc.text
+            emit(step, "failed", exc.code, reason, getattr(exc, "rc", None))
             return False
+
+    def recorded(self, step):
+        # Open, early and late run in different processes, sharing the same run directory.
+        return step in self.captures or any(
+            directory and (directory / SNAPSHOTS[step].name).exists()
+            for directory in (self.directory, self.fallback))
+
+    def dismiss_guide(self, step, original, data, captured_at):
+        evidence = "evidence_before_guide"
+        if self.recorded(evidence):
+            raise CheckError("system_dialog", "华为小窗引导仍在，未重复点击。")
+        self.keep_capture(evidence, data, captured_at, evidence=True)
+        self.captures.add(evidence)
+        # Reserve time for the final focus check and a fresh capture after the tap.
+        cutoff = self.deadline - 1.5
+        try:
+            xml = self.call("exec-out", "uiautomator", "dump", "/dev/tty",
+                            timeout=2.5, deadline=cutoff)
+        except CheckError as exc:
+            if exc.code not in {"adb_command", "adb_timeout"}:
+                raise
+            xml = ""
+        target = guide_target(xml, data, min(3, cutoff - time.monotonic()))
+        if not target:
+            raise CheckError("system_dialog", "无法确认华为小窗引导的「稍后提示」，未点击。")
+        if not self.awake(cutoff) or self.read_focus(cutoff) != original:
+            raise CheckError("system_dialog", "屏幕或弹窗已变化，未点击。")
+        emit(step, "progress", "guide_tap", "检测到华为「一步小窗」，尝试选择「稍后提示」。")
+        self.call("shell", "input", "tap", *map(str, target), deadline=cutoff)
+        until = min(self.deadline, time.monotonic() + 2)
+        while time.monotonic() < until:
+            self.pause(until)
+            self.focus = self.read_focus()
+            if self.focus.guide_candidate:
+                continue
+            if self.has_feishu_focus(self.focus) and self.awake(self.deadline):
+                emit(step, "progress", "guide_ready", "华为小窗引导已关闭，飞书已恢复前台。")
+                return
+            if self.focus.usb_candidate:
+                return
+            if self.focus.token:
+                break
+        raise CheckError("system_dialog", "处理小窗引导后未确认飞书恢复前台。" + self.focus.describe())
 
     def verify_capture(self, step):
         emit(step, "started", text="确认飞书画面并截图。")
         data = None
         verified = False
         failure = None
-        for attempt in range(2):
+        attempt = 0
+        observed_transition = False
+        while True:
             try:
                 before = self.read_focus()
+                if before.usb_candidate and not self.recorded("evidence_before_usb") and not self.switched:
+                    self.focus = before
+                    if not self.switch_usb(step):
+                        raise CheckError("system_dialog", "USB 弹窗已变化，未点击。")
+                    continue
                 awake_before = self.awake(self.deadline)
                 data, captured_at = self.capture_png(self.deadline)
                 after = self.read_focus()
                 awake_after = self.awake(self.deadline)
+                if self.handle_guide and awake_before and awake_after and after.guide_candidate:
+                    if before == after:
+                        self.dismiss_guide(step, after, data, captured_at)
+                        data = None
+                        continue
+                    if (self.has_feishu_focus(before) and not observed_transition
+                            and not self.recorded("evidence_before_guide")):
+                        # Guide appeared mid-capture. Observe it again before taking action.
+                        observed_transition = True
+                        self.keep_capture("evidence_" + step, data, captured_at, evidence=True)
+                        data = None
+                        continue
                 if not (awake_before and awake_after and self.has_feishu_focus(before)
                         and self.has_feishu_focus(after) and before.token == after.token and before.user == after.user):
                     raise CheckError("shot_foreground", "截图前后未能确认同一个飞书窗口保持可见。"
@@ -216,6 +292,7 @@ class Recovery:
                 if data is not None or exc.code not in {"adb_timeout", "shot_invalid", "adb_command"}:
                     break
                 if attempt == 0 and self.deadline - time.monotonic() > 0.35:
+                    attempt += 1
                     emit(step, "progress", exc.code, "还在截图时限内，补拍一次。")
                 else:
                     break
@@ -232,7 +309,7 @@ class Recovery:
             emit(step, "failed", failure.code, text, getattr(failure, "rc", None))
         return False
 
-    def switch_usb(self):
+    def switch_usb(self, step="open"):
         original = self.focus
         try:
             target = find_transfer_target(self.call("exec-out", "uiautomator", "dump", "/dev/tty", timeout=5))
@@ -245,12 +322,13 @@ class Recovery:
         self.focus = self.read_focus()
         if not self.focus.usb_candidate or (self.focus.token, self.focus.user) != (original.token, original.user):
             return False
-        self.save_evidence("evidence_before_usb")
+        if not self.save_evidence("evidence_before_usb"):
+            raise CheckError("system_dialog", "无法保存 USB 弹窗现场，未点击。")
         self.focus = self.read_focus()
         if not self.focus.usb_candidate or (self.focus.token, self.focus.user) != (original.token, original.user):
             return False
         self.switched = True
-        event("progress", "usb_transfer", "已识别华为「USB 连接方式」，尝试选择「传输文件」一次。")
+        emit(step, "progress", "usb_transfer", "已识别华为「USB 连接方式」，尝试选择「传输文件」一次。")
         interrupted = False
         start = time.monotonic()
         try:
@@ -268,7 +346,7 @@ class Recovery:
                     self.focus = self.read_focus(until)
                     if not self.focus.usb_candidate or self.focus.token != original.token:
                         elapsed = time.monotonic() - start
-                        event("progress", "usb_ready", f"原手机 ADB 可用；"
+                        emit(step, "progress", "usb_ready", f"原手机 ADB 可用；"
                               f"{'检测到短暂断连后已恢复' if interrupted else '未检测到断连'}（{elapsed:.1f} 秒），"
                               "原 USB 连接弹窗已退出。")
                         return True
@@ -303,6 +381,14 @@ class Recovery:
                 return
             if focus.name == "Emui:ProximityWnd":
                 raise CheckError("proximity", "防误触遮罩占据焦点。")
+            if focus.owner == DOCK:
+                if not (self.handle_guide and self.launched and focus.guide_candidate):
+                    raise CheckError("system_dialog", "华为系统窗口占据焦点，未点击。")
+                try:
+                    self.dismiss_guide("open", focus, *self.capture_png(self.deadline))
+                except CaptureError as exc:
+                    raise CheckError(exc.code, exc.text) from exc
+                continue
             if focus.usb_candidate and not self.switched and time.monotonic() < self.deadline:
                 if self.switch_usb():
                     until = min(self.deadline, time.monotonic() + self.observation)
@@ -331,8 +417,9 @@ class Recovery:
 def main():
     mode, adb, serial, activity, directory, fallback, *options = sys.argv[1:]
     recovery = Recovery(adb, serial, activity, Path(directory), Path(fallback))
+    recovery.handle_guide = True
     if mode == "evidence":
-        timeout = float(options[1]) if len(options) > 1 else 1.8
+        timeout = float(options[1]) if len(options) > 1 else None
         return 0 if recovery.save_evidence(options[0], timeout=timeout) else 1
     if mode == "verify":
         recovery.deadline = time.monotonic() + float(options[1])

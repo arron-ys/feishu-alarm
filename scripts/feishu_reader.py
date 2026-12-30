@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 import fcntl
 from io import BytesIO
-import json
 from pathlib import Path
 import re
 import runpy
@@ -52,7 +51,7 @@ def exclusive():
         except BlockingIOError:
             raise Stop("手机正在执行其他任务。") from None
         now = datetime.now()
-        alarms = json.loads(store.ALARMS_FILE.read_text()) if store.ALARMS_FILE.exists() else []
+        alarms = store.load_alarms(strict=True)
         due = store.next_enabled_alarm(alarms, now - timedelta(minutes=1))
         if due and due[1] <= now + timedelta(seconds=LIMIT + 30):
             raise Stop("临近正式闹钟，未操作手机。")

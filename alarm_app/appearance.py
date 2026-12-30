@@ -187,12 +187,16 @@ class Action(Surface):
             self.icon(w/2, h/2-8, self.symbol, ink, 20)
             self.text(w/2, h/2+11, self.title, 11, ink, True, anchor="center")
             return
-        primary = self.kind == "primary"
+        disabled = self.cget("state") == "disabled"
+        primary = self.kind == "primary" and not disabled
         bg = PRIMARY if primary else "#1b2a40"
-        color = INK if primary else TEXT
+        color = DIM if disabled else INK if primary else TEXT
         border = "#cbdaff" if primary else "#35465f"
         inset = int(self.pressed)
         self.panel(inset, inset, w-2*inset, h-2*inset, bg, ACCENT if focus else border, 10, 103)
+        if not self.symbol:
+            self.text(w/2, h/2+inset, self.title, 15, color, True, anchor="center")
+            return
         tw = self.skin.font(14, True, FONT).measure(self.title)
         self.icon((w-tw-24)/2+8, h/2+inset, self.symbol, color, 16)
         self.text((w-tw-24)/2+24, h/2+inset, self.title, 14, color, True)

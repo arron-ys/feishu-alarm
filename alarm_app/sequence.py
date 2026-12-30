@@ -14,7 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from alarm_app import store
-from alarm_app.report import classify, compose
+from alarm_app.report import attendance_notice, classify, compose
 from alarm_app.run_log import STEPS, RunLog, pending_step, redact
 from scripts.feishu_capture import SNAPSHOTS
 
@@ -193,6 +193,10 @@ def finish_verification(journal, alarm_name, settings, status, code):
     if status in ("busy", "cancelled"):
         journal.event("mail", "skipped", observed="本次没有开始操作手机。")
         return status, code
+    if summary["captures"]["status"] != "disabled" and steps.get("open", {}).get("status") == "ok":
+        notice = attendance_notice(summary)
+        journal.event("attendance", "ok" if notice else "unknown",
+                      observed=notice or "未确认本次打卡结果")
     if status == "ok" and summary["captures"]["status"] in ("none", "partial"):
         status, code = "verification_failed", 10
         if not summary.get("first_failure"):

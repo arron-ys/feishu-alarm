@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from alarm_app import gui, sequence, store
+from alarm_app.editor import window_text
 
 
 class AlarmWindowTest(unittest.TestCase):
@@ -39,13 +40,11 @@ class AlarmWindowTest(unittest.TestCase):
         store.save_alarms([dict(store.default_alarm(), enabled=False, wait_seconds=5)])
         self.app.edit_alarm(store.load_alarms()[0])
         self.app.root.update()
-        dialog = next(w for w in self.app.root.winfo_children() if isinstance(w, gui.Toplevel))
-        save = dialog.winfo_children()[-1].winfo_children()[-1]
-        self.assertEqual(save.cget("text"), "保存")
-        self.assertTrue(save.winfo_ismapped())
-        save.event_generate("<Button-1>")
-        self.app.root.update()
-        self.assertFalse(dialog.winfo_exists())
+        self.assertEqual(self.app.page, "editor")
+        self.assertFalse(self.app.tabbar.winfo_ismapped())
+        self.click(self.app.editor.save_button)
+        self.assertEqual(self.app.page, "alarms")
+        self.assertTrue(self.app.tabbar.winfo_ismapped())
         alarm = store.load_alarms()[0]
         self.assertFalse(alarm["enabled"])
         self.assertEqual(alarm["wait_seconds"], 30)
@@ -73,6 +72,33 @@ class AlarmWindowTest(unittest.TestCase):
             "float_enabled": True, "float_minutes": 5,
         })
 
+    def test_guide_instructions_fit_without_scrolling(self):
+        app = self.app
+        app.show_page("settings")
+        app.show_page("guide")
+
+        def labels(parent):
+            for child in parent.winfo_children():
+                if isinstance(child, gui.Label):
+                    yield child
+                yield from labels(child)
+
+        instructions = list(labels(app.pages["guide"]))
+        text = "".join(label.cget("text") for label in instructions)
+        for phrase in ("一步小窗", "搜索「智慧多窗」", "关闭「智慧多窗应用栏」", "「系统」或「辅助功能」"):
+            self.assertIn(phrase, text)
+        for size in ("400x640", "420x720"):
+            with self.subTest(size=size):
+                app.root.geometry(size)
+                app.root.update()
+                for label in instructions:
+                    message = label.cget("text")
+                    self.assertTrue(label.winfo_viewable(), message)
+                    self.assertGreaterEqual(label.winfo_width(), label.winfo_reqwidth(), message)
+                    self.assertGreaterEqual(label.winfo_height(), label.winfo_reqheight(), message)
+                    self.assertLessEqual(label.winfo_rooty() + label.winfo_height(),
+                                         app.tabbar.winfo_rooty(), message)
+
     def test_tab_round_trips_repaint_nested_widgets(self):
         app = self.app
         store.save_alarms([store.default_alarm()])
@@ -82,8 +108,7 @@ class AlarmWindowTest(unittest.TestCase):
         card = app.list_frame.winfo_children()[0]
         targets = {
             "alarms": (app.header, app.header.details, app.scroller, card, app.add_button, app.run_button),
-            "settings": (app.settings_panel.face, app.settings_panel.entry, app.floating,
-                         app.floating.options[5], app.guide_link),
+            "settings": (app.settings_panel.face, app.settings_panel.entry, app.guide_link),
             "guide": (app.back_button,),
         }
         exposed = set()
@@ -101,41 +126,139 @@ class AlarmWindowTest(unittest.TestCase):
                 self.assertTrue(widget.winfo_viewable(), str(widget))
                 self.assertIn(widget, exposed)
 
+    def click(self, widget):
+        self.assertTrue(widget.winfo_viewable())
+        widget.event_generate("<ButtonPress-1>", x=8, y=8)
+        widget.event_generate("<ButtonRelease-1>", x=8, y=8)
+        self.app.root.update()
+
     def test_floating_selector_and_preview(self):
-        app = self.app
+        app, editor = self.app, self.app.editor
         app.root.geometry("400x640")
         alarm = dict(store.default_alarm(), days=list(range(1, 8)), hour=18, minute=42)
         store.save_alarms([alarm])
         app.refresh(reload=True)
-        app.show_page("settings")
+        app.edit_alarm(app.alarms[0])
         app.root.update()
-        panel = app.floating
-        self.assertTrue(panel.toggle.value)
-        self.assertEqual(tuple(panel.options), (5, 10, 15, 20, 30))
-        self.assertTrue(panel.options[5].selected)
-        self.assertLessEqual(app.guide_link.winfo_rooty() + app.guide_link.winfo_height(), app.tabbar.winfo_rooty())
-        panel.options[15].event_generate("<ButtonPress-1>", x=5, y=5)
-        panel.options[15].event_generate("<ButtonRelease-1>", x=5, y=5)
-        app.root.update()
-        self.assertEqual(store.load_settings()["float_minutes"], 15)
+        self.assertEqual(tuple(editor.ranges), (0, 5, 10, 15, 20, 30))
+        self.assertTrue(editor.ranges[5].selected)
+        self.assertTrue(editor.presets["每天"].selected)
+        self.click(editor.ranges[15])
+        self.assertIn("18:27 – 18:57", editor.floating.hint)
+        self.assertIn("跳过 18:42", editor.floating.hint)
+        self.assertEqual(store.load_alarms()[0]["float_minutes"], 5)
+        self.click(editor.save_button)
+        self.assertEqual(store.load_alarms()[0]["float_minutes"], 15)
         self.assertIn(store.next_enabled_alarm(app.alarms)[1].strftime("%H:%M:%S"), app.header.state[0])
-        app.show_page("alarms")
-        app.root.update()
         header = app.header
         items = [item for item in header.find_all() if header.type(item) == "text"]
         texts = [header.itemcget(item, "text") for item in items]
         self.assertEqual(texts[:4], ["飞书闹钟", "下一响", header.state[0], "上次执行"])
         self.assertEqual(header.coords(items[1])[1], header.coords(items[2])[1])
+        card = app.list_frame.winfo_children()[0]
+        self.assertIn("±15 分钟", [card.itemcget(i, "text") for i in card.find_all() if card.type(i) == "text"])
+        self.click(card)
+        self.click(editor.ranges[0])
+        self.click(editor.save_button)
+        self.assertEqual(store.load_alarms()[0]["float_minutes"], 0)
+        self.assertTrue(app.header.state[0].endswith(" 18:42"))
         app.show_page("settings")
         app.root.update()
-        panel.toggle.toggle()
+        self.assertLessEqual(app.guide_link.winfo_rooty() + app.guide_link.winfo_height(), app.tabbar.winfo_rooty())
+
+    def test_new_draft_presets_one_shot_and_cancel(self):
+        app, editor = self.app, self.app.editor
+        store.save_settings(dict(float_minutes=30))
+        self.click(app.add_button)
+        self.assertFalse(editor.range_row.winfo_ismapped())
+        self.assertTrue(editor.presets["仅一次"].selected)
+        self.assertIn("不浮动", editor.floating.detail)
+        self.click(editor.presets["工作日"])
+        self.assertTrue(editor.ranges[5].selected)
+        self.assertEqual(editor.selected_days, {1, 2, 3, 4, 5})
+        self.click(editor.ranges[30])
+        self.click(editor.presets["周末"])
+        self.click(editor.days[1])
+        self.assertEqual(editor.selected_days, {1, 6, 7})
+        self.assertFalse(any(c.selected for c in editor.presets.values()))
+        self.click(editor.presets["仅一次"])
+        self.assertFalse(editor.range_row.winfo_ismapped())
+        self.click(editor.presets["每天"])
+        self.assertTrue(editor.ranges[30].selected)
+        self.click(editor.cancel_button)
+        self.assertFalse(store.load_alarms())
+        self.assertFalse((store.DATA_DIR / "alarm-plans.json").exists())
+        self.click(app.add_button)
+        self.click(editor.save_button)
+        saved = store.load_alarms()[0]
+        self.assertTrue(saved["once_at"])
+        self.assertTrue(saved["enabled"])
+        self.assertEqual(saved["days"], [])
+
+    def test_editor_geometry_and_draft_isolation(self):
+        app, editor = self.app, self.app.editor
+        store.save_alarms([dict(store.default_alarm(), hour=h, days=[1, 2, 3, 4, 5], float_minutes=10)
+                           for h in (8, 18)])
+        app.refresh(reload=True)
+        app.edit_alarm(app.alarms[0])
+        for size in ("420x720", "400x640"):
+            app.root.geometry(size)
+            app.root.update()
+            for w in [editor.hour.entry, editor.name.entry, editor.save_button, *editor.presets.values(),
+                      *editor.days.values(), *editor.ranges.values()]:
+                self.assertTrue(w.winfo_viewable(), str(w))
+                self.assertLessEqual(w.winfo_rootx()+w.winfo_width(), app.root.winfo_rootx()+app.root.winfo_width())
+                self.assertLessEqual(w.winfo_rooty()+w.winfo_height(), app.root.winfo_rooty()+app.root.winfo_height())
+            self.assertEqual(editor.save_button.winfo_height(), 42)
+            self.assertGreaterEqual(editor.ranges[30].winfo_width(), 44)
+            y = editor.days[3].winfo_rooty()
+            self.click(editor.presets["仅一次"])
+            self.assertEqual(y, editor.days[3].winfo_rooty())
+            self.click(editor.presets["工作日"])
+        self.click(editor.ranges[20])
+        self.click(editor.cancel_button)
+        self.assertEqual([a["float_minutes"] for a in store.load_alarms()], [10, 10])
+        app.edit_alarm(app.alarms[0])
         app.root.update()
-        self.assertFalse(panel.row.winfo_ismapped())
-        self.assertFalse(store.load_settings()["float_enabled"])
-        self.assertTrue(app.header.state[0].endswith(" 18:42"))
-        panel.toggle.toggle()
+        self.assertTrue(editor.ranges[10].selected)
+        self.click(editor.ranges[5])
+        self.click(editor.save_button)
+        self.assertEqual([a["float_minutes"] for a in store.load_alarms()], [5, 10])
+
+    def test_keyboard_validation_and_midnight(self):
+        app, editor = self.app, self.app.editor
+        self.click(app.add_button)
+        self.click(editor.presets["每天"])
+        editor.hour.value.set("24")
+        editor.minute.value.set("65")
         app.root.update()
-        self.assertTrue(panel.options[15].winfo_ismapped())
+        self.assertEqual(editor.save_button.cget("state"), "disabled")
+        self.assertTrue(editor.error.cget("text"))
+        editor.save()
+        self.assertFalse(store.load_alarms())
+        editor.hour.value.set("23")
+        editor.minute.value.set("2")
+        editor.minute.entry.event_generate("<FocusOut>")
+        self.assertEqual(editor.minute.value.get(), "02")
+        editor.hour.entry.focus_force()
+        app.root.update()
+        editor.hour.entry.event_generate("<Up>")
+        app.root.update()
+        self.assertEqual(editor.hour.value.get(), "00")
+        self.assertIn("前一天 23:57", editor.floating.hint)
+        self.assertIn("次日 00:03", window_text(23, 58, 5))
+        self.assertEqual(editor.save_button.cget("state"), "normal")
+        editor.hour.entry.event_generate("<Return>")
+        app.root.update()
+        self.assertEqual(app.page, "alarms")
+        self.assertEqual(store.load_alarms()[0]["hour"], 0)
+        self.click(app.add_button)
+        editor.name.entry.focus_force()
+        app.root.update()
+        editor.name.entry.event_generate("<Escape>")
+        app.root.update()
+        self.assertEqual(app.page, "alarms")
+        self.assertEqual(len(store.load_alarms()), 1)
 
     def test_scroll_keeps_bottom_actions_visible(self):
         app = self.app

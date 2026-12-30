@@ -18,6 +18,7 @@ STEPS = {
     "dispatch": "任务触发", "queue": "等待手机", "launch": "启动脚本", "device": "检查 ADB",
     "wake": "亮屏", "evidence_baseline": "初始现场", "open": "打开飞书",
     "evidence_before_usb": "切换 USB 前", "evidence_before_restart": "重开飞书前",
+    "evidence_before_guide": "华为小窗引导", "attendance": "打卡提示",
     "evidence_after_recovery": "恢复后画面", "evidence_opened": "飞书打开后画面", "evidence_failure": "打开飞书失败现场",
     "wait": "等待", "shot_early": "第一张验证截图", "evidence_shot_early": "第一次验证现场",
     "shot_late": "第二张验证截图", "evidence_shot_late": "第二次验证现场",

@@ -51,6 +51,19 @@ def main(raw):
 
 
 class ReaderTests(unittest.TestCase):
+    def test_reader_uses_migrated_range_and_stops_on_unreadable_file(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.multiple(
+            store, DATA_DIR=Path(tmp), ALARMS_FILE=Path(tmp) / "alarms.json",
+            SETTINGS_FILE=Path(tmp) / "settings.json"
+        ):
+            store.save_settings(dict(float_minutes=20))
+            store.ALARMS_FILE.write_text('[{"id":"old","days":[1],"hour":8,"minute":58}]')
+            with patch.object(store, "next_enabled_alarm", return_value=None) as check, exclusive():
+                self.assertEqual(check.call_args.args[0][0]["float_minutes"], 20)
+            store.ALARMS_FILE.write_text('[')
+            with self.assertRaises(ValueError), exclusive():
+                self.fail()
+
     def test_only_one_authorized_usb(self):
         for listing in ("", "x offline usb:1", "x unauthorized usb:1", "x device",
                         "x device usb:1\ny device usb:2"):

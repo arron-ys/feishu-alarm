@@ -6,9 +6,10 @@ from pathlib import Path
 from alarm_app import store
 from alarm_app.run_log import STEPS, run_directory
 from scripts.feishu_capture import CaptureError, SNAPSHOTS, validate_png
+from scripts.feishu_vision import attendance, recognize
 
 VERIFY = ("shot_early", "shot_late")
-CONTEXT = ("evidence_failure", "evidence_shot_early", "evidence_shot_late",
+CONTEXT = ("evidence_failure", "evidence_before_guide", "evidence_shot_early", "evidence_shot_late",
            "evidence_before_usb", "evidence_before_restart", "evidence_after_recovery",
            "evidence_after_screen_failure", "evidence_before_screen", "evidence_before_close",
            "evidence_opened", "evidence_baseline")
@@ -87,7 +88,7 @@ def classify(summary, phone_status):
     elif phone_status != "ok" or (enabled and len(verified) != 2) or excluded or any(
             steps.get(k, {}).get("status") == "failed" for k in CONTEXT):
         level = "partial"
-    elif any(p["code"] in ("usb_transfer", "restart", "wake_retry") or p["step"] in VERIFY
+    elif any(p["code"] in ("usb_transfer", "restart", "wake_retry", "guide_tap") or p["step"] in VERIFY
              for p in summary.get("progress", [])):
         level = "recovered"
     else:
@@ -95,7 +96,7 @@ def classify(summary, phone_status):
     summary["report_level"] = level
     chosen, seen = [], set()
     for key in verified + (evidence if level != "ok" else []):
-        if level == "recovered" and key not in VERIFY + ("evidence_before_usb", "evidence_before_restart",
+        if level == "recovered" and key not in VERIFY + ("evidence_before_guide", "evidence_before_usb", "evidence_before_restart",
                                                           "evidence_after_recovery"):
             continue
         item = steps[key]["artifact"]
@@ -105,6 +106,27 @@ def classify(summary, phone_status):
             chosen.append(key)
             seen.add(item["sha256"])
     summary["report_attachments"] = chosen
+
+
+def attendance_notice(summary):
+    """Use the last verified frame only. A blocked/failed late check supersedes an earlier preview."""
+    steps = summary["steps"]
+    key = "shot_late" if steps.get("shot_late", {}).get("status") != "skipped" else "shot_early"
+    if key not in summary["report_attachments"] or steps["open"]["status"] != "ok":
+        return None
+    item = steps[key]["artifact"]
+    path = artifact_path(summary["run_id"], key, item)
+    if path is None:
+        return None
+    try:
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != item["sha256"]:
+            return None
+        opened = datetime.fromisoformat(steps["open"]["at"])
+        captured = datetime.fromisoformat(item["captured_at"])
+        return attendance(recognize(data), opened, captured)
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
 
 
 def clock(stamp):
@@ -130,6 +152,8 @@ def compose(summary):
     lines = ["飞书已确认进入前台。" if opened else "未能确认飞书进入前台。",
              f"有效验证截图：{photos['verified']}/2", "",
              f"{stamp[:10]} · {summary['label']}" + (" · 定时执行" if planned else "")]
+    if steps.get("attendance", {}).get("observed"):
+        lines.insert(1, "打卡提示：" + steps["attendance"]["observed"])
     lines.extend(schedule)
     lines.append(f"实际触发：{clock(summary['requested_at'])}")
     released = steps.get("release", {}).get("at")
@@ -139,17 +163,23 @@ def compose(summary):
     if opened:
         lines.append(f"飞书打开：{clock(steps['open']['at'])}")
     actions = {"usb_transfer": "识别 USB 弹窗，尝试选择「传输文件」", "usb_ready": "原手机已连接",
+               "guide_tap": "华为「一步小窗」遮挡，尝试选择「稍后提示」",
+               "guide_ready": "华为小窗引导已关闭，飞书已恢复前台",
                "restart": "重新打开飞书", "wake_retry": "再次尝试点亮屏幕"}
     events = []
     for item in summary.get("progress", []):
         text = actions.get(item["code"])
-        if item["step"] in VERIFY:
+        if item["step"] in VERIFY and not text:
             text = STEPS[item["step"]] + "未通过，尝试补拍"
         if text:
             events.append((item["at"], text))
     for key, item in steps.items():
         if item["status"] in ("failed", "interrupted"):
             reason = REASONS.get(item.get("code"), "未成功，具体原因请查看执行详情。")
+            if key == "evidence_baseline" and item.get("code") == "adb_timeout":
+                reason = "初始截图超过 5 秒，已继续执行。"
+            if item.get("code") == "system_dialog" and "小窗" in item.get("observed", ""):
+                reason = "华为小窗引导遮挡，未确认恢复。"
             events.append((item["at"], STEPS[key] + "：" + reason))
     for key in photos["excluded"]:
         events.append((steps[key]["at"], STEPS[key] + "：文件缺失或未通过复核，未附加。"))
