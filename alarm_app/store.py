@@ -3,11 +3,9 @@
 
 from __future__ import annotations
 
-import fcntl
+from alarm_app.runtime import acquire, user_root, write_json
 import json
-import os
 import random
-import tempfile
 import uuid
 from copy import deepcopy
 from dataclasses import dataclass
@@ -15,7 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = user_root()
 HOLD_SECONDS = 30
 FLOAT_MINUTES = (5, 10, 15, 20, 30)
 DATA_DIR = ROOT / "data"
@@ -41,16 +39,7 @@ def ensure_data_dir() -> None:
 
 def _atomic_write(path: Path, payload: Any) -> None:
     ensure_data_dir()
-    fd, tmp_name = tempfile.mkstemp(prefix=path.name, dir=str(DATA_DIR))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, ensure_ascii=False, indent=2)
-            handle.write("\n")
-        os.replace(tmp_name, path)
-    except Exception:
-        if os.path.exists(tmp_name):
-            os.remove(tmp_name)
-        raise
+    write_json(path, payload)
 
 
 def default_alarm() -> dict[str, Any]:
@@ -60,6 +49,7 @@ def default_alarm() -> dict[str, Any]:
         "hour": now.hour,
         "minute": now.minute,
         "days": [],
+        "float_minutes": FLOAT_MINUTES[0],
         "enabled": True,
         "label": "打开飞书",
         "wait_seconds": HOLD_SECONDS,
@@ -70,6 +60,12 @@ def once_slot(hour, minute, now=None):
     now = now or datetime.now()
     point = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
     return point if point > now else point + timedelta(days=1)
+
+
+def alarm_range(alarm: dict) -> int:
+    """Zero is an explicit choice. A new repeat defaults to five minutes."""
+    value = alarm.get("float_minutes")
+    return value if type(value) is int and value in (0, *FLOAT_MINUTES) else FLOAT_MINUTES[0]
 
 
 def normalize_alarm(raw: dict[str, Any]) -> dict[str, Any]:
@@ -95,6 +91,7 @@ def normalize_alarm(raw: dict[str, Any]) -> dict[str, Any]:
         "hour": hour,
         "minute": minute,
         "days": days,
+        "float_minutes": alarm_range(raw),
         "enabled": bool(raw.get("enabled", True)),
         "label": label,
         "wait_seconds": HOLD_SECONDS,
@@ -103,20 +100,34 @@ def normalize_alarm(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def load_alarms() -> list[dict[str, Any]]:
+def load_alarms(*, strict=False) -> list[dict[str, Any]]:
     ensure_data_dir()
     if not ALARMS_FILE.exists():
         return []
     try:
         payload = json.loads(ALARMS_FILE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
+        if strict:
+            raise
         return []
     if not isinstance(payload, list):
+        if strict:
+            raise ValueError("无法读取闹钟列表")
         return []
     alarms = []
+    legacy_range = None
     for item in payload:
         if not isinstance(item, dict):
+            if strict:
+                raise ValueError("无法读取闹钟配置")
             continue
+        # Preserve old schedules without rewriting the user's file on launch.
+        # The next normal save persists an independent value for every alarm.
+        if item.get("days") and "float_minutes" not in item:
+            if legacy_range is None:
+                settings = load_settings()
+                legacy_range = settings["float_minutes"] if settings["float_enabled"] else 0
+            item["float_minutes"] = legacy_range
         if not item.get("days") and not item.get("once_at"):
             # A legacy appointment must not silently roll over on every read.
             saved = datetime.fromtimestamp(ALARMS_FILE.stat().st_mtime)
@@ -261,6 +272,9 @@ def _plan_repeat(alarm, original, now, minutes, cache):
         excluded = minutes and original <= planned < original + timedelta(minutes=1)
         if planned < now or (saved["minutes"] == minutes and not excluded):
             return Occurrence(alarm, original, planned, saved["minutes"])
+        if not minutes and original < now:
+            # Turning off a late draw must never create a backdated start.
+            return None
     elif original < now and minutes:
         # Upgrades and newly enabled alarms must not replay an earlier appointment.
         return None
@@ -295,14 +309,13 @@ def occurrences(alarms, now, *, since=None):
     ensure_data_dir()
     path = DATA_DIR / "alarm-plans.json"
     with (DATA_DIR / "alarm-plans.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        settings = load_settings()
-        minutes = settings["float_minutes"] if settings["float_enabled"] else 0
+        acquire(lock, timeout=5)
         previous = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         cutoff = (now - timedelta(days=9)).isoformat()
         cache = {k: v for k, v in previous.items() if v["planned"] >= cutoff}
         first_day = max(-8, ((since or now).date() - now.date()).days - 1)
         for alarm in repeating:
+            minutes = alarm_range(alarm)
             base = now.replace(hour=alarm["hour"], minute=alarm["minute"], second=0, microsecond=0)
             for offset in range(first_day, 9):
                 original = base + timedelta(days=offset)

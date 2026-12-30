@@ -28,3 +28,9 @@ __pycache__/
 .ruff_cache/
 .idea/
 .vscode/
+
+# Windows 构建产物
+/build/
+/dist/
+/release/
+*.spec

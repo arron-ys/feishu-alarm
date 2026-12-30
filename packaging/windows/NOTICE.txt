@@ -1,0 +1,11 @@
+Feishu Alarm · Windows x64 preview
+This preview is unsigned. It does not include ADB, OEM drivers, account settings or phone data.
+The build manifest is in build.txt. Bundled third-party notices are in licenses/.
+
+Local recognition uses RapidOCR (https://github.com/RapidAI/RapidOCR) and
+PP-OCR models from PaddleOCR (https://github.com/PaddlePaddle/PaddleOCR),
+distributed under the Apache License 2.0. Model files from the RapidOCR
+Python distribution are included unmodified.
+ONNX Runtime is provided by Microsoft under the MIT License.
+The included Python interpreter, Tcl/Tk, Pillow and other components
+remain subject to their respective licenses.

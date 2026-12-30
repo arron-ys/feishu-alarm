@@ -18,6 +18,7 @@ SNAPSHOTS = {
     "evidence_baseline": Snapshot("evidence_baseline", "baseline.png"),
     "evidence_opened": Snapshot("evidence_opened", "opened.png"),
     "evidence_before_usb": Snapshot("evidence_before_usb", "before-usb.png"),
+    "evidence_before_guide": Snapshot("evidence_before_guide", "before-guide.png"),
     "evidence_before_restart": Snapshot("evidence_before_restart", "before-restart.png"),
     "evidence_after_recovery": Snapshot("evidence_after_recovery", "after-recovery.png"),
     "evidence_failure": Snapshot("evidence_failure", "failure.png"),
@@ -81,4 +82,4 @@ def save_png(data, directory: Path, step, fallback: Path | None = None):
                     temporary.unlink(missing_ok=True)
                 except OSError:
                     pass
-    raise CaptureError("shot_write", "Mac 无法写入截图目录，请检查存储空间或写入权限。")
+    raise CaptureError("shot_write", "电脑无法写入截图目录，请检查存储空间或写入权限。")

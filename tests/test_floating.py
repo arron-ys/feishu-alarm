@@ -1,6 +1,7 @@
 """Real scheduling and logging with an isolated clock, filesystem and dry-run phone."""
 
 from datetime import datetime, timedelta
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -38,7 +39,8 @@ class FloatingTest(unittest.TestCase):
         self.assertEqual(settings["float_minutes"], 5)
         now = self.base - timedelta(hours=2)
         for minutes in (5, 10, 15, 20, 30):
-            store.save_settings(dict(settings, float_minutes=minutes))
+            self.alarm["float_minutes"] = minutes
+            store.save_alarms([self.alarm])
             with patch.object(store, "_draw_offset", side_effect=lambda lo, hi: hi) as draw:
                 plan = store.next_occurrence([self.alarm], now)
                 self.assertEqual(plan.planned, self.base + timedelta(minutes=minutes))
@@ -56,6 +58,78 @@ class FloatingTest(unittest.TestCase):
                     actual = [store._draw_offset(lower, limit) for _ in range(start, end + 1)]
                 expected = [s for s in range(lower, limit + 1) if s < 0 or s >= 60]
                 self.assertEqual(actual, expected)
+
+    def test_legacy_migration_preserves_cache_and_explicit_zero(self):
+        legacy = dict(self.alarm, id="legacy")
+        del legacy["float_minutes"]
+        store.save_settings(dict(float_minutes=10))
+        store.ALARMS_FILE.write_text(json.dumps([legacy, dict(self.alarm, id="fixed", float_minutes=0)]))
+        before = store.ALARMS_FILE.read_bytes()
+        alarms = store.load_alarms()
+        self.assertEqual([a["float_minutes"] for a in alarms], [10, 0])
+        self.assertEqual(store.ALARMS_FILE.read_bytes(), before)
+        now = self.base - timedelta(hours=1)
+        with patch.object(store, "_draw_offset", return_value=501):
+            expected = store.occurrences(alarms, now)
+        path = store.DATA_DIR / "alarm-plans.json"
+        plans = path.read_bytes()
+        store.save_alarms(alarms)
+        store.save_settings(dict(float_enabled=False))
+        with patch.object(store, "_draw_offset", side_effect=AssertionError("redraw")):
+            self.assertEqual(store.occurrences(store.load_alarms(), now), expected)
+        self.assertEqual(path.read_bytes(), plans)
+        store.ALARMS_FILE.write_text(json.dumps([legacy]))
+        self.assertEqual(store.load_alarms()[0]["float_minutes"], 0)
+        self.assertEqual(store.default_alarm()["float_minutes"], 5)
+
+    def test_independent_edits_keep_sibling_and_rename_plans(self):
+        now = self.base - timedelta(hours=12)
+        store.save_alarms([dict(self.alarm, id="am", hour=8, float_minutes=10),
+                           dict(self.alarm, id="pm", float_minutes=10)])
+        def plans():
+            return {(p.alarm["id"], p.original): (p.planned, p.minutes)
+                    for p in store.occurrences(store.load_alarms(), now)}
+        with patch.object(store, "_draw_offset", side_effect=lambda lo, hi: hi):
+            old = plans()
+            alarms = store.load_alarms()
+            alarms[0].update(float_minutes=5)
+            alarms[1].update(label="重命名")
+            store.save_alarms(alarms)
+            updated = plans()
+        self.assertEqual(old.keys(), updated.keys())
+        for key, value in updated.items():
+            if key[0] == "pm":
+                self.assertEqual(value, old[key])
+            else:
+                self.assertEqual(value, (key[1] + timedelta(minutes=5), 5))
+        with patch.object(store, "_draw_offset", side_effect=AssertionError("redraw")):
+            self.assertEqual(plans(), updated)
+        self.tick(self.base + timedelta(minutes=10))
+        self.assertEqual(run_log.read_summary(run_log.scheduled_id("pm", self.base))["float_minutes"], 10)
+
+    def test_rechecks_changed_range_before_launch_and_missed_notice(self):
+        now = self.base - timedelta(minutes=20)
+        with patch.object(store, "_draw_offset", return_value=-60):
+            due = self.tick(now)
+        stale = store.next_occurrence(store.load_alarms(), now)
+        self.assertEqual(stale.planned, due)
+        store.save_alarms([dict(self.alarm, float_minutes=15)])
+        self.assertFalse(scheduler.can_start(stale))
+        with patch.object(scheduler, "run_sequence") as run:
+            self.tick(due + timedelta(seconds=1))
+            self.tick(self.base)
+            run.assert_not_called()
+        self.assertFalse(self.summary(self.base))
+
+    def test_turning_off_delayed_plan_does_not_backdate(self):
+        with patch.object(store, "_draw_offset", return_value=100):
+            self.tick(self.base - timedelta(minutes=20))
+        store.save_alarms([dict(self.alarm, float_minutes=0)])
+        with patch.object(scheduler, "run_sequence") as run:
+            self.assertEqual(self.tick(self.base + timedelta(seconds=3)), self.base + timedelta(days=7))
+            self.tick(self.base + timedelta(seconds=100))
+            run.assert_not_called()
+        self.assertFalse(self.summary(self.base))
 
     def test_migrate_only_invalid_pending_draws(self):
         now = self.base - timedelta(hours=1)
@@ -120,7 +194,7 @@ class FloatingTest(unittest.TestCase):
         self.tick(due - timedelta(seconds=1))
         self.assertFalse(self.summary(self.base))
         self.tick(due + timedelta(seconds=2))
-        store.save_settings(dict(float_enabled=False))
+        store.save_alarms([dict(self.alarm, float_minutes=0)])
         self.tick(self.base)
         self.assertEqual(scheduler.LOG_FILE.read_text().count("到点执行"), 1)
         self.assertEqual(self.summary(self.base)["planned_at"], "2026-12-25 18:38:59")
@@ -152,7 +226,7 @@ class FloatingTest(unittest.TestCase):
         once = dict(self.alarm, days=[], once_at=self.base.isoformat())
         with patch.object(store.random, "randint", side_effect=AssertionError("unexpected draw")):
             self.assertEqual(store.next_fire_at(once, now), self.base)
-            store.save_settings(dict(float_enabled=False))
+            store.save_alarms([dict(self.alarm, float_minutes=0)])
             self.assertEqual(self.tick(now), self.base)
             self.tick(self.base)
             self.assertEqual(self.summary(self.base)["float_minutes"], 0)

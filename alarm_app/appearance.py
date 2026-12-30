@@ -1,5 +1,6 @@
 """靛蓝极光的绘图资源及可用鼠标、键盘操作的控件。"""
 
+from alarm_app.runtime import WINDOWS
 from functools import lru_cache
 from math import cos, radians, sin
 from pathlib import Path
@@ -21,7 +22,8 @@ EDGE = "#344764"
 TAB_BG = "#121c2d"
 FIELD = "#111d31"
 INK = "#102243"
-FONT = "PingFang SC"
+FONT = "Microsoft YaHei UI" if WINDOWS else "PingFang SC"
+DIGITS = "Segoe UI" if WINDOWS else "Helvetica Neue"
 PRIMARY = ((0, "#9ae5ff"), (.47, "#a7ccff"), (1, "#b9b5ff"))
 PANEL = ((0, "#1b2c48"), (.56, "#16263e"), (1, "#18263d"))
 SWITCH = ((0, "#6881fa"), (1, "#83c1ff"))
@@ -187,12 +189,16 @@ class Action(Surface):
             self.icon(w/2, h/2-8, self.symbol, ink, 20)
             self.text(w/2, h/2+11, self.title, 11, ink, True, anchor="center")
             return
-        primary = self.kind == "primary"
+        disabled = self.cget("state") == "disabled"
+        primary = self.kind == "primary" and not disabled
         bg = PRIMARY if primary else "#1b2a40"
-        color = INK if primary else TEXT
+        color = DIM if disabled else INK if primary else TEXT
         border = "#cbdaff" if primary else "#35465f"
         inset = int(self.pressed)
         self.panel(inset, inset, w-2*inset, h-2*inset, bg, ACCENT if focus else border, 10, 103)
+        if not self.symbol:
+            self.text(w/2, h/2+inset, self.title, 15, color, True, anchor="center")
+            return
         tw = self.skin.font(14, True, FONT).measure(self.title)
         self.icon((w-tw-24)/2+8, h/2+inset, self.symbol, color, 16)
         self.text((w-tw-24)/2+24, h/2+inset, self.title, 14, color, True)

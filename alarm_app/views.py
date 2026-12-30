@@ -3,9 +3,9 @@
 from tkinter import Entry, Frame, Label
 
 from alarm_app.appearance import (
-    ACCENT, BG, CARD, CARD_OFF, DIM, EDGE, EDIT, FIELD, FONT, MUTED, PANEL, RED, TEXT, Surface,
+    ACCENT, BG, CARD, CARD_OFF, DIM, EDGE, EDIT, FIELD, DIGITS, FONT, MUTED, PANEL, RED, TEXT, Surface,
 )
-from alarm_app.store import FLOAT_MINUTES, format_days, format_time
+from alarm_app.store import alarm_range, format_days, format_time
 
 
 class Header(Surface):
@@ -102,8 +102,12 @@ class AlarmCard(Surface):
         on = self.alarm["enabled"]
         self.panel(0, 0, w, h, PANEL if on else CARD_OFF, ACCENT if self.focus_get() == self else EDGE)
         self.text(17, 38, format_time(self.alarm), 43, TEXT if on else DIM,
-                  family="Helvetica Neue")
+                  family=DIGITS)
         repeat = format_days(self.alarm["days"])
+        if self.alarm["days"]:
+            minutes = alarm_range(self.alarm)
+            value = f"±{minutes} 分钟" if minutes else "不浮动"
+            self.text(153, 40, value, 13, ACCENT if on else DIM)
         if not self.alarm["days"] and self.alarm.get("once_at"):
             result = self.alarm.get("once_result")
             status = {"ok": "已完成", "failed": "失败", "missed": "已错过",
@@ -175,64 +179,6 @@ class SettingsFace(Surface):
         self.text(60, 141, "收件邮箱", 12, MUTED)
 
 
-class RangeChoice(Surface):
-    def __init__(self, parent, skin, minutes, choose):
-        super().__init__(parent, skin, 32, bg="#18263d", focusable=True)
-        self.minutes = minutes
-        self.selected = False
-        self.clickable(lambda: choose(minutes))
-
-    def paint(self, w, h):
-        fill = "#274963" if self.selected else FIELD
-        border = ACCENT if self.selected or self.focus_get() == self else EDGE
-        self.panel(0, 0, w, h, fill, border, 8)
-        self.text(w/2, h/2, f"±{self.minutes}", 13, ACCENT if self.selected else MUTED,
-                  self.selected, anchor="center")
-
-
-class FloatingPanel(Surface):
-    def __init__(self, parent, skin, settings, on_change):
-        super().__init__(parent, skin, 145)
-        self.minutes = settings["float_minutes"]
-        self.on_change = on_change
-        self.toggle = SwitchControl(self, skin, settings["float_enabled"], self.changed)
-        self.toggle.place(relx=1, x=-61, y=15, width=48, height=34)
-        self.row = Frame(self, bg="#18263d")
-        self.options = {}
-        for minutes in FLOAT_MINUTES:
-            option = RangeChoice(self.row, skin, minutes, self.select)
-            option.pack(side="left", expand=True, fill="x", padx=3)
-            self.options[minutes] = option
-        self.refresh()
-
-    def select(self, minutes):
-        if self.toggle.value and minutes != self.minutes:
-            self.minutes = minutes
-            self.changed(True)
-
-    def changed(self, enabled):
-        self.on_change(enabled, self.minutes)
-        self.refresh()
-
-    def refresh(self):
-        if self.toggle.value:
-            self.row.place(x=13, y=84, relwidth=1, width=-26, height=32)
-        else:
-            self.row.place_forget()
-        self.configure(height=145 if self.toggle.value else 91)
-        for minutes, option in self.options.items():
-            option.selected = minutes == self.minutes
-            option.redraw()
-        self.redraw()
-
-    def paint(self, w, h):
-        self.panel(0, 0, w, h)
-        setting_row(self, 32, "clock", "#243a54", ACCENT, "随机时间浮动", "仅限重复闹钟，跳过原定的整分钟")
-        if self.toggle.value:
-            self.text(16, 68, "浮动范围（分钟）", 12, MUTED)
-        self.text(16, h-15 if self.toggle.value else h-23, "一次性闹钟按原定时间响，手动执行立即开始。", 12, MUTED)
-
-
 class GuideLink(Surface):
     def __init__(self, parent, skin, command):
         super().__init__(parent, skin, 67, focusable=True)
@@ -240,5 +186,5 @@ class GuideLink(Surface):
 
     def paint(self, w, h):
         self.panel(0, 0, w, h, border=ACCENT if self.focus_get() == self else EDGE)
-        setting_row(self, h/2, "book", "#213d45", "#a4e6e2", "使用说明", "华为手机：关闭防误触模式")
+        setting_row(self, h/2, "book", "#213d45", "#a4e6e2", "使用说明", "USB 连接、防误触模式与智慧多窗")
         self.icon(w-22, h/2, "chevron", DIM, 14)

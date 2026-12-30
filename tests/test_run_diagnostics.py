@@ -2,7 +2,6 @@
 
 import json
 import os
-import runpy
 import shutil
 import subprocess
 import sys
@@ -14,10 +13,10 @@ from unittest.mock import Mock, patch
 
 from alarm_app import run_log, scheduler, sequence, store
 
-PROJECT = store.ROOT
+from scripts import feishu_foreground
+PROJECT = Path(__file__).resolve().parents[1]
 SCRIPT = sequence.SEQUENCE_SCRIPT
-with patch.dict(sys.modules, feishu_capture=sys.modules["scripts.feishu_capture"]):
-    FOREGROUND = runpy.run_path(str(SCRIPT.with_name("feishu-foreground.py")))
+FOREGROUND = vars(feishu_foreground)
 ADB = r'''#!/bin/zsh
 if [[ "$1" == "-s" ]]; then
   [[ "$2" == "PRIVATE-SERIAL" ]] || exit 90
@@ -40,6 +39,14 @@ case "$*" in
     echo device ;;
   'shell dumpsys window policy') echo 'showing=false' ;;
   'shell dumpsys window')
+    if [[ "$CASE" == guide && -f "$FIXTURE/guide" && ! -f "$FIXTURE/tap" ]]; then
+      echo 'mCurrentFocus=Window{1a2b u0 com.huawei.hwdockbar/com.huawei.hwdockbar.DialogBootAnimationGuideActivity}'
+      echo 'mFocusedApp=ActivityRecord{2b3c u0 com.huawei.hwdockbar/.DialogBootAnimationGuideActivity}'
+      echo '  Window #0 Window{1a2b u0 com.huawei.hwdockbar/.DialogBootAnimationGuideActivity}:'
+      echo '    mOwnerUid=1000 showForAllUsers=false package=com.huawei.hwdockbar'
+      echo '    mAttrs={(0,40) ty=APPLICATION}'
+      exit 0
+    fi
     if [[ "$CASE" == disconnected && -f "$FIXTURE/app" ]]; then
       echo "adb: error: device 'PRIVATE-SERIAL' not found" >&2
       exit 7
@@ -66,16 +73,28 @@ case "$*" in
     if [[ "$CASE" == close_failure ]]; then exit 8; fi
     rm -f -- "$FIXTURE/app" ;;
   'exec-out uiautomator dump /dev/tty')
+    if [[ "$CASE" == guide ]]; then
+      /bin/cat "$FIXTURE/guide.xml"
+      exit 0
+    fi
     printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?><hierarchy><node package="com.android.settings" enabled="true" text="USB 连接方式" resource-id="android:id/alertTitle"/><node package="com.android.settings" enabled="true" text="传输文件" class="android.widget.CheckedTextView" resource-id="com.android.settings:id/text1" bounds="[20,40][120,100]"/></hierarchy>' ;;
   'shell input tap 70 70')
     printf 'tap\n' >> "$FIXTURE/tap"
     touch "$FIXTURE/app" ;;
+  'shell input tap '*)
+    print "$*" >> "$FIXTURE/tap" ;;
   'shell pidof '*) [[ -f "$FIXTURE/app" ]] || exit 1; echo 123 ;;
   'shell input keyevent KEYCODE_SLEEP')
     if [[ "$CASE" == cleanup ]]; then echo 'adb: device offline' >&2; exit 8; fi
     touch "$FIXTURE/asleep"
     ;;
   'exec-out screencap -p')
+    if [[ "$CASE" == guide && -f "$FIXTURE/app" && ! -f "$FIXTURE/tap" ]]; then
+      touch "$FIXTURE/guide"
+      /bin/cat "$FIXTURE/covered.png"
+      exit 0
+    fi
+    if [[ "$CASE" == slow_baseline && ! -f "$FIXTURE/app" ]]; then /bin/sleep 3.2; fi
     if [[ "$CASE" == cleanup ]]; then echo 'image unavailable' >&2; exit 9; fi
     if [[ "$CASE" == disconnected && -f "$FIXTURE/app" && ! -f "$FIXTURE/asleep" ]]; then
       echo 'adb: device not found' >&2; exit 7
@@ -183,6 +202,7 @@ class ForegroundTest(unittest.TestCase):
         )
 
 
+@unittest.skipUnless(sys.platform == "darwin", "Zsh and Mail fixtures require macOS")
 class DiagnosticTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="Feishu Alarm ")
@@ -193,7 +213,9 @@ class DiagnosticTest(unittest.TestCase):
         self.script = self.root / "scripts" / SCRIPT.name
         shutil.copy2(SCRIPT, self.script)
         shutil.copy2(SCRIPT.with_name("feishu-foreground.py"), self.script.with_name("feishu-foreground.py"))
+        shutil.copy2(SCRIPT.with_name("feishu_foreground.py"), self.script.with_name("feishu_foreground.py"))
         shutil.copy2(SCRIPT.with_name("feishu_capture.py"), self.script.with_name("feishu_capture.py"))
+        shutil.copy2(SCRIPT.with_name("feishu_vision.py"), self.script.with_name("feishu_vision.py"))
         shutil.copy2(PROJECT / "alarm_app/assets/mobius.png", self.root / "fixture.png")
         for name, content in {"tools/platform-tools/adb": ADB, "scripts/send-screenshots-mail.sh": MAIL,
                               "bin/sleep": "#!/bin/zsh\nexit 0\n"}.items():
@@ -205,6 +227,7 @@ class DiagnosticTest(unittest.TestCase):
                                         STATE_FILE=self.root / "data/scheduler-state.json",
                                         SETTINGS_FILE=self.root / "data/settings.json"))
         self.enterContext(patch.object(sequence, "SEQUENCE_SCRIPT", self.script))
+        self.ocr = self.enterContext(patch("alarm_app.report.recognize", return_value=[]))
         self.enterContext(patch.object(scheduler, "LOG_FILE", self.root / "logs/alarm-scheduler.log"))
         self.enterContext(patch.dict(os.environ, {"FIXTURE": str(self.root), "CASE": "ok", "FEISHU_ALARM_DRY_RUN": "0",
                                                  "FIXTURE_PYTHON": sys.executable,
@@ -236,6 +259,36 @@ class DiagnosticTest(unittest.TestCase):
         self.assertIn("原因未确认", summary["first_failure"]["observed"])
         self.assertEqual(summary["steps"]["launch"]["status"], "skipped")
         self.assertEqual(scheduler.LOG_FILE.read_text().count(run_id), 1)
+
+    def test_baseline_can_exceed_three_seconds(self):
+        summary, _ = self.run_case("slow_baseline")
+        baseline = summary["steps"]["evidence_baseline"]
+        self.assertEqual(baseline["status"], "ok")
+        self.assertGreater(baseline["duration_ms"], 3000)
+        self.assertEqual(summary["steps"]["screen"]["status"], "ok")
+
+    def test_guide_recovers_before_both_verified_frames_and_report(self):
+        from PIL import Image
+        from scripts.feishu_vision import Label
+        Image.new("RGB", (400, 800), "gray").save(self.root / "covered.png")
+        (self.root / "guide.xml").write_text(
+            '<hierarchy>' + ''.join(
+                f'<node package="com.huawei.hwdockbar" enabled="true" text="{name}" bounds="{bounds}"/>'
+                for name, bounds in [("一步小窗", "[100,480][300,520]"),
+                                     ("稍后提示", "[40,700][160,740]"),
+                                     ("下一步", "[240,700][360,740]")]) + '</hierarchy>')
+        self.ocr.side_effect = lambda _: [
+            Label("消息", .3, .20), Label("假勤", .25, .3), Label("消息", .1, .98),
+            Label("上班极速打卡成功", .4, .33), Label(datetime.now().strftime("%H:%M"), .91, .30)]
+        s, _ = self.run_case("guide", email=True)
+        self.assertEqual((self.root / "tap").read_text(), "shell input tap 100 720\n")
+        self.assertEqual(s["report_level"], "recovered")
+        self.assertEqual(s["report_attachments"], ["shot_early", "shot_late", "evidence_before_guide"])
+        self.assertEqual(s["captures"]["verified"], 2)
+        self.ocr.assert_called_once_with((self.root / "fixture.png").read_bytes())
+        self.assertIn("上班极速打卡成功", (self.root / "report").read_text())
+        self.assertIn("小窗引导已关闭", (self.root / "report").read_text())
+        self.assertEqual(s["steps"]["screen"]["status"], "ok")
 
     def test_scheduled_run_shares_id_with_dispatch_and_does_not_repeat(self):
         class Clock(datetime):

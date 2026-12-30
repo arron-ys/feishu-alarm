@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""飞书闹钟的 Mac 桌面窗口。"""
+"""飞书闹钟的 桌面窗口。"""
 
 from __future__ import annotations
 
 import logging
+import os
 import queue
 import subprocess
 import sys
@@ -11,7 +12,7 @@ import threading
 from datetime import datetime
 from pathlib import Path
 from tkinter import (
-    Canvas, Entry, Frame, Label, PhotoImage, Scrollbar, Spinbox, StringVar, Text, Tk, Toplevel, TclError, messagebox,
+    Canvas, Frame, Label, PhotoImage, Scrollbar, StringVar, Text, Tk, Toplevel, TclError, messagebox,
 )
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -19,15 +20,17 @@ APP_ICON = ROOT / "飞书闹钟.app" / "Contents" / "Resources" / "AppIcon.png"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from alarm_app.appearance import ACCENT, BG, CARD, DIM, EDGE, FONT, INK, MUTED, TAB_BG, TEXT, Action, Skin
+from alarm_app.runtime import WINDOWS, HIDDEN
+from alarm_app.appearance import ACCENT, BG, CARD, EDGE, FONT, MUTED, TAB_BG, TEXT, Action, Skin
 from alarm_app.run_log import STEPS, latest_summary, read_summary, run_directory
 from alarm_app.sequence import run_sequence
 from alarm_app.report import artifact_path
 from alarm_app.store import (
-    DAY_LABELS, HOLD_SECONDS, once_slot, clone_alarm, default_alarm, format_days, format_time,
+    HOLD_SECONDS, clone_alarm, default_alarm, format_time,
     load_alarms, load_latest_result, load_settings, next_occurrence, save_alarms, save_manual_result, save_settings,
 )
-from alarm_app.views import AlarmCard, FloatingPanel, GuideLink, Header, SettingsPanel
+from alarm_app.editor import AlarmEditor
+from alarm_app.views import AlarmCard, GuideLink, Header, SettingsPanel
 
 
 class AlarmApp:
@@ -37,6 +40,10 @@ class AlarmApp:
         self.root.geometry("420x720")
         self.root.minsize(400, 640)
         self.root.configure(bg=BG)
+        if WINDOWS:
+            icon = Path(__file__).with_name("assets") / "app.ico"
+            if icon.is_file():
+                self.root.iconbitmap(default=str(icon))
         if sys.platform == "darwin":
             self.root.tk.call("tk", "appname", "飞书闹钟")
             try:
@@ -108,30 +115,50 @@ class AlarmApp:
                                             self.set_debug_screenshots, self.set_email_enabled,
                                             self.save_email_address)
         self.settings_panel.pack(fill="x", padx=22)
-        self.floating = FloatingPanel(settings, self.skin, self.settings, self.set_floating)
-        self.floating.pack(fill="x", padx=22, pady=(14, 0))
+        if WINDOWS:
+            from alarm_app.windows_panel import WindowsPanel
+            self.windows = WindowsPanel(settings, self)
+            self.windows.pack(fill="x", padx=22, pady=(12, 0))
         self.guide_link = GuideLink(settings, self.skin, lambda: self.show_page("guide"))
         self.guide_link.pack(fill="x", padx=22, pady=(14, 0))
 
         guide = self.pages["guide"]
         content = Frame(guide, bg=BG)
-        content.pack(fill="both", expand=True, padx=22, pady=20)
+        content.pack(fill="both", expand=True, padx=22, pady=14)
         self.back_button = Action(content, self.skin, "返回设置", lambda: self.show_page("settings"), "settings")
         self.back_button.pack(fill="x")
-        Label(content, text="使用说明", font=(FONT, -30, "bold"), bg=BG, fg=TEXT).pack(anchor="w", pady=(20, 16))
-        instructions = Frame(content, bg=CARD, padx=16, pady=14, highlightthickness=1, highlightbackground=EDGE)
-        instructions.pack(fill="x")
-        for text, size, color, bold in (
-            ("华为手机", 12, ACCENT, False),
-            ("强烈建议关闭「防误触模式」", 17, TEXT, True),
-            ("屏幕顶端被遮挡时，系统提示可能挡住飞书，导致验证失败。", 14, MUTED, False),
-            ("1. 打开手机「设置」。", 14, TEXT, False),
-            ("2. 进入「辅助功能」→「防误触模式」。", 14, TEXT, False),
-            ("3. 关闭开关，并保持手机顶部无遮挡。", 14, TEXT, False),
+        Label(content, text="使用说明", font=(FONT, -30, "bold"), bg=BG, fg=TEXT).pack(anchor="w", pady=(12, 10))
+        for heading, lines in (
+            ("USB 连接", (
+                "闲时可拔线。请在「下一响」前用 USB 数据线\n接回手机，执行期间保持连接。",
+                "到点未连接会导致执行失败，接回后不补跑。",
+                "如手机提示 USB 调试授权，请点「允许」。",
+            )),
+            ("华为手机 · 防误触模式", (
+                "请保持手机顶部无遮挡，避免提示挡住飞书。",
+                "在「设置 → 辅助功能」关闭「防误触模式」。",
+            )),
+            ("华为手机 · 智慧多窗", (
+                "为避免「一步小窗」挡住飞书，在手机设置中\n搜索「智慧多窗」，关闭「智慧多窗应用栏」。",
+                "也可从「系统」或「辅助功能」进入智慧多窗。",
+            )),
         ):
-            Label(instructions, text=text, justify="left", wraplength=310, anchor="w", bg=CARD, fg=color,
-                  font=(FONT, -size, "bold" if bold else "normal")).pack(anchor="w", pady=4)
-        self.root.bind("<Escape>", lambda _: self.show_page("settings") if self.page == "guide" else None)
+            instructions = Frame(content, bg=CARD, padx=16, pady=9, highlightthickness=1, highlightbackground=EDGE)
+            instructions.pack(fill="x", pady=(0, 10))
+            Label(instructions, text=heading, bg=CARD, fg=TEXT,
+                  font=(FONT, -17, "bold")).pack(anchor="w", pady=(0, 4))
+            for line in lines:
+                Label(instructions, text=line, justify="left", wraplength=316, anchor="w", bg=CARD, fg=MUTED, pady=0,
+                      font=(FONT, -14)).pack(anchor="w", pady=2)
+        self.editor = AlarmEditor(self.root, self.skin, self._save_editor, self._cancel_editor)
+        self.pages["editor"] = self.editor
+        self.root.bind("<Escape>", self._escape)
+
+    def _escape(self, event):
+        if self.page == "editor":
+            self._cancel_editor()
+        elif self.page == "guide":
+            self.show_page("settings")
 
     def _on_map(self, event):
         widget = event.widget
@@ -149,6 +176,10 @@ class AlarmApp:
             if self.page == "settings":
                 self.save_email_address()
             self.pages[self.page].pack_forget()
+        if key == "editor":
+            self.tabbar.pack_forget()
+        elif self.page == "editor":
+            self.tabbar.pack(side="bottom", fill="x")
         self.page = key
         self.pages[key].pack(fill="both", expand=True)
         for name, tab in self.tabs.items():
@@ -194,6 +225,10 @@ class AlarmApp:
             when = upcoming.planned
             date = "今天" if when.date() == now.date() else when.strftime("%m月%d日")
             heading = date + " " + when.strftime("%H:%M:%S" if upcoming.minutes else "%H:%M")
+        if WINDOWS and self.windows.started:
+            state = self.windows.state.get().split(" · ")[-1]
+            if state not in ("运行中", "执行中"):
+                heading = "后台" + state
         if self._manual_busy:
             self._detail_run_id = None
             self.header.update_status((heading, "手动执行", "执行中"))
@@ -244,7 +279,7 @@ class AlarmApp:
         Label(detail, text=summary["label"], bg=BG, fg=TEXT, font=(FONT, 21, "bold")).pack(anchor="w", padx=20, pady=(18, 10))
         footer = Frame(detail, bg=BG)
         footer.pack(side="bottom", fill="x", padx=20, pady=12)
-        Action(footer, self.skin, "在 Finder 中显示日志", lambda: self.reveal_run_log(run_id, detail), "book").pack(fill="x")
+        Action(footer, self.skin, ("在资源管理器中显示日志" if WINDOWS else "在 Finder 中显示日志"), lambda: self.reveal_run_log(run_id, detail), "book").pack(fill="x")
         content = Frame(detail, bg=CARD)
         content.pack(fill="both", expand=True, padx=20)
         scroll = Scrollbar(content)
@@ -284,7 +319,7 @@ class AlarmApp:
                 body.insert("end", f"{stamp}  {STEPS[key]}  ")
                 if path:
                     body.tag_configure(key, foreground=ACCENT, underline=True)
-                    body.tag_bind(key, "<Button-1>", lambda _, p=path: subprocess.Popen(["/usr/bin/open", str(p)]))
+                    body.tag_bind(key, "<Button-1>", lambda _, p=path: os.startfile(p) if WINDOWS else subprocess.Popen(["/usr/bin/open", str(p)]))
                     body.insert("end", "查看\n", key)
                 else:
                     body.insert("end", "文件不可用\n")
@@ -293,7 +328,7 @@ class AlarmApp:
             for entry in summary["progress"]:
                 body.insert("end", f"{entry['at'][11:19]}  {entry['observed']}\n")
         outcomes = {"ok": "完成", "failed": "失败", "missed": "未触发", "busy": "设备忙", "skipped": "跳过",
-                    "submitted": "已提交", "interrupted": "中断", "started": "结果未知"}
+                    "submitted": "已提交", "interrupted": "中断", "started": "结果未知", "unknown": "未确认"}
         body.insert("end", "\n执行步骤\n")
         for key, name in STEPS.items():
             step = summary["steps"].get(key)
@@ -308,7 +343,10 @@ class AlarmApp:
     def reveal_run_log(self, run_id, parent):
         path = run_directory(run_id) / "summary.json"
         if path.is_file():
-            subprocess.Popen(["/usr/bin/open", "-R", str(path)])
+            if WINDOWS:
+                subprocess.Popen([str(Path(os.environ["SystemRoot"]) / "explorer.exe"), "/select,", str(path)], **HIDDEN)
+            else:
+                subprocess.Popen(["/usr/bin/open", "-R", str(path)])
         else:
             messagebox.showwarning("执行详情", "找不到这次的诊断日志。", parent=parent)
 
@@ -329,11 +367,6 @@ class AlarmApp:
         else:
             self._refresh_header()
         self._tick_after = self.root.after(1000, self._tick_ui)
-
-    def set_floating(self, enabled, minutes):
-        self.settings.update(float_enabled=enabled, float_minutes=minutes)
-        save_settings(self.settings)
-        self._refresh_header()
 
     def set_debug_screenshots(self, enabled):
         self.settings["debug_screenshots"] = enabled
@@ -359,7 +392,11 @@ class AlarmApp:
         self.root.destroy()
 
     def set_enabled(self, alarm_id: str, enabled: bool) -> None:
-        alarms = load_alarms()
+        try:
+            alarms = load_alarms(strict=True)
+        except (OSError, ValueError, TypeError, KeyError):
+            messagebox.showerror("无法保存", "无法读取已有闹钟。", parent=self.root)
+            return
         for alarm in alarms:
             if alarm["id"] == alarm_id:
                 if enabled and not alarm["days"] and not alarm["enabled"]:
@@ -377,155 +414,49 @@ class AlarmApp:
     def delete_alarm(self, alarm: dict) -> None:
         if not messagebox.askyesno("删除闹钟", f"删除 {format_time(alarm)} 这个闹钟？"):
             return
-        alarms = [item for item in load_alarms() if item["id"] != alarm["id"]]
+        try:
+            alarms = [item for item in load_alarms(strict=True) if item["id"] != alarm["id"]]
+        except (OSError, ValueError, TypeError, KeyError):
+            messagebox.showerror("无法保存", "无法读取已有闹钟。", parent=self.root)
+            return
         save_alarms(alarms)
         self.refresh(reload=True)
 
     def _open_editor(self, alarm: dict, is_new: bool) -> None:
-        editor = Toplevel(self.root)
-        editor.title("添加闹钟" if is_new else "编辑闹钟")
-        editor.configure(bg=BG)
-        editor.geometry("400x494")
-        editor.transient(self.root)
-        editor.grab_set()
+        self.editor.begin(alarm, is_new)
+        self.show_page("editor")
+        self.editor.hour.entry.focus_set()
+        self.editor.hour.entry.selection_range(0, "end")
 
-        Label(editor, text="添加闹钟" if is_new else "编辑闹钟", bg=BG, fg=TEXT, font=(FONT, 22, "bold")).pack(
-            anchor="w", padx=20, pady=(18, 12)
-        )
+    def _cancel_editor(self):
+        self.show_page("alarms")
+        self.add_button.focus_set()
 
-        time_row = Frame(editor, bg=BG)
-        time_row.pack(pady=8)
-        hour_var = StringVar(value=f"{alarm['hour']:02d}")
-        minute_var = StringVar(value=f"{alarm['minute']:02d}")
-        Spinbox(
-            time_row,
-            from_=0,
-            to=23,
-            wrap=True,
-            textvariable=hour_var,
-            width=3,
-            font=(FONT, 28),
-            justify="center",
-            format="%02.0f",
-        ).pack(side="left")
-        Label(time_row, text=":", bg=BG, fg=TEXT, font=(FONT, 28, "bold")).pack(side="left", padx=6)
-        Spinbox(
-            time_row,
-            from_=0,
-            to=59,
-            wrap=True,
-            textvariable=minute_var,
-            width=3,
-            font=(FONT, 28),
-            justify="center",
-            format="%02.0f",
-        ).pack(side="left")
-
-        Label(editor, text="重复", bg=BG, fg=MUTED, font=(FONT, 12)).pack(anchor="w", padx=20, pady=(16, 6))
-        days_row = Frame(editor, bg=BG)
-        days_row.pack(padx=16)
-        selected_days = set(alarm["days"])
-        day_buttons = {}
-
-        def refresh_day_buttons() -> None:
-            for day, button in day_buttons.items():
-                on = day in selected_days
-                button.configure(bg=ACCENT if on else CARD, fg=INK if on else TEXT)
-
-        def update_hint(*_):
-            if selected_days:
-                hint = format_days(sorted(selected_days))
-                if self.settings["float_enabled"]:
-                    hint += f" · 浮动 ±{self.settings['float_minutes']} 分钟"
-                repeat_hint.set(hint)
+    def _save_editor(self, draft, is_new):
+        try:
+            alarms = load_alarms(strict=True)
+        except (OSError, ValueError, TypeError, KeyError):
+            messagebox.showerror("无法保存", "无法读取已有闹钟，请检查本机闹钟文件。", parent=self.root)
+            return
+        if is_new:
+            alarms.append(draft)
+        else:
+            prior = next((item for item in alarms if item["id"] == draft["id"]), None)
+            if not prior:
+                messagebox.showwarning("无法保存", "这条闹钟已被删除。", parent=self.root)
+                self._cancel_editor()
                 return
-            try:
-                h, m = int(hour_var.get()), int(minute_var.get())
-                point = once_slot(h, m)
-                if (h, m) == (alarm["hour"], alarm["minute"]) and alarm.get("once_at"):
-                    point = datetime.fromisoformat(alarm["once_at"])
-                repeat_hint.set(f"仅一次 · {point:%Y-%m-%d %H:%M} · 不浮动")
-            except ValueError:
-                repeat_hint.set("仅一次")
-
-        def toggle_day(day: int) -> None:
-            if day in selected_days:
-                selected_days.remove(day)
-            else:
-                selected_days.add(day)
-            refresh_day_buttons()
-            update_hint()
-
-        for day in range(1, 8):
-            button = Label(
-                days_row,
-                text=DAY_LABELS[day],
-                width=3,
-                bg=CARD,
-                fg=TEXT,
-                font=(FONT, 14, "bold"),
-                padx=4,
-                pady=8,
-                cursor="hand2",
-            )
-            button.pack(side="left", padx=3)
-            button.bind("<Button-1>", lambda _e, value=day: toggle_day(value))
-            day_buttons[day] = button
-        refresh_day_buttons()
-
-        repeat_hint = StringVar()
-        hour_var.trace_add("write", update_hint)
-        minute_var.trace_add("write", update_hint)
-        update_hint()
-        Label(editor, textvariable=repeat_hint, bg=BG, fg=ACCENT, font=(FONT, 12)).pack(anchor="w", padx=20, pady=(8, 0))
-
-        Label(editor, text="名称", bg=BG, fg=MUTED, font=(FONT, 12)).pack(anchor="w", padx=20, pady=(16, 6))
-        label_var = StringVar(value=alarm["label"])
-        Entry(editor, textvariable=label_var, font=(FONT, 14), bg=CARD, fg=TEXT, insertbackground=TEXT, relief="flat").pack(
-            fill="x", padx=20, ipady=8
-        )
-
-        def save() -> None:
-            try:
-                hour = int(hour_var.get())
-                minute = int(minute_var.get())
-            except ValueError:
-                messagebox.showerror("无法保存", "时间必须是数字")
-                return
-            if not (0 <= hour < 24 and 0 <= minute < 60):
-                messagebox.showerror("无法保存", "请输入有效的小时和分钟。", parent=editor)
-                return
-            changed = (hour, minute, sorted(selected_days)) != (alarm["hour"], alarm["minute"], alarm["days"])
-            alarm["hour"] = hour
-            alarm["minute"] = minute
-            alarm["days"] = sorted(selected_days)
-            alarm["label"] = label_var.get().strip() or "打开飞书"
-            alarms = load_alarms()
-            prior = next((entry for entry in alarms if entry["id"] == alarm["id"]), None)
-            if not is_new and not prior:
-                editor.destroy()
-                return
-            alarm["enabled"] = True if is_new else prior["enabled"]
-            if changed or is_new:
-                alarm.update(once_at=None, once_result=None)
-            else:
-                alarm.update(once_at=prior.get("once_at"), once_result=prior.get("once_result"))
-            if is_new:
-                alarms.append(alarm)
-            else:
-                alarms = [alarm if item["id"] == alarm["id"] else item for item in alarms]
+            if any(prior[k] != draft[k] for k in ("hour", "minute", "days")):
+                prior.update(once_at=None, once_result=None)
+            for key in ("hour", "minute", "days", "float_minutes", "label"):
+                prior[key] = draft[key]
+        try:
             save_alarms(alarms)
-            editor.destroy()
-            self.refresh(reload=True)
-
-        btns = Frame(editor, bg=BG)
-        btns.pack(fill="x", padx=20, pady=24)
-        Label(btns, text="取消", bg=CARD, fg=TEXT, font=(FONT, 14), padx=18, pady=8, cursor="hand2").pack(side="left")
-        Label(btns, text="保存", bg=ACCENT, fg=INK, font=(FONT, 14, "bold"), padx=18, pady=8, cursor="hand2").pack(
-            side="right"
-        )
-        btns.winfo_children()[0].bind("<Button-1>", lambda _e: editor.destroy())
-        btns.winfo_children()[1].bind("<Button-1>", lambda _e: save())
+        except OSError as exc:
+            messagebox.showerror("无法保存", f"请检查本机存储空间和写入权限。\n{exc}", parent=self.root)
+            return
+        self._cancel_editor()
+        self.refresh(reload=True)
 
     def run_now(self):
         if self._manual_busy:
@@ -568,7 +499,11 @@ class AlarmApp:
 
 
 def main() -> None:
-    AlarmApp().run()
+    if WINDOWS:
+        from windows_main import main as windows_start
+        windows_start()
+    else:
+        AlarmApp().run()
 
 
 if __name__ == "__main__":
