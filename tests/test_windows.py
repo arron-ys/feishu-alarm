@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from alarm_app import background, devices, phone, run_log, runtime, scheduler, sequence, smtp_report, store
+from alarm_app import background, devices, run_log, runtime, scheduler, sequence, smtp_report, store
 from alarm_app.selftest import Simulator
 from alarm_app.windows_ocr import normalized
 from scripts.feishu_foreground import CheckError, Recovery

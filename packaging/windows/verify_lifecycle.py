@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import secrets
 import time
 
 if sys.platform != "win32" or (sys.argv[1:] != ["--worker"] and (
@@ -16,7 +17,7 @@ data = ROOT / "build" / "定时 验证"
 os.environ["LOCALAPPDATA"] = str(data)
 os.environ["FEISHU_ALARM_DRY_RUN"] = "0"
 
-from alarm_app import background, devices, run_log, scheduler, store
+from alarm_app import background, devices, run_log, scheduler, smtp_report, store
 from alarm_app.gui import AlarmApp
 from alarm_app.selftest import Simulator
 from scripts.feishu_foreground import Recovery
@@ -29,6 +30,11 @@ class PreviewTask(background.LoginTask):
 
 
 def worker():
+    # Prove that the logon task can read a disposable credential saved by
+    # the window's user. This path never opens a network connection.
+    import hashlib
+    _, value = smtp_report.credentials()
+    assert hashlib.sha256(value.encode()).hexdigest() == (data / "expected").read_text()
     simulator = Simulator()
     devices.select = lambda: ("fake", "TEST", "USB")
     Recovery.call = simulator.call
@@ -42,8 +48,17 @@ def integration():
     background.command = lambda: (sys.executable, subprocess.list2cmdline([str(Path(__file__).resolve()), "--worker"]))
     task = PreviewTask()
     assert task.current() is None
+    config = dict(sender="ci@example.test", mode="SSL/TLS", port=465,
+                  host=f"ci-{os.environ['GITHUB_RUN_ID']}.example.test")
     try:
+        import hashlib
+        value = secrets.token_hex(24)
+        (data / "expected").write_text(hashlib.sha256(value.encode()).hexdigest())
+        store.ensure_data_dir()
+        smtp_report.save(config, value)
+        assert value not in (store.DATA_DIR / "sender.json").read_text()
         assert background.control() == "运行中", "Task not started"
+        print("Isolated credential read by login task; no mail sent", flush=True)
         pid = scheduler.PID_FILE.read_text()
         assert background.control() == "运行中"
         assert scheduler.PID_FILE.read_text() == pid
@@ -81,6 +96,7 @@ def integration():
             background.stop_and_wait()
         finally:
             task.remove()
+            smtp_report.forget(smtp_report.account())
     assert task.current() is None
     print("CI task removed", flush=True)
 

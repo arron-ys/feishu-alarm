@@ -43,17 +43,23 @@ def save(config, secret):
     win32cred.CredWrite({"Type": win32cred.CRED_TYPE_GENERIC, "TargetName": key,
                          "UserName": config["sender"], "CredentialBlob": secret.encode("utf-16le"),
                          "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE}, 0)
-    write_json(store.DATA_DIR / "sender.json", {**config, "credential": key})
+    try:
+        write_json(store.DATA_DIR / "sender.json", {**config, "credential": key})
+    except OSError:
+        if old.get("credential") != key:
+            forget({**config, "credential": key})
+        raise
     if old and key != old.get("credential") and old.get("credential") == identifier(old):
         forget(old)
 
 
 def forget(config):
+    import pywintypes
     import win32cred
     if config and config.get("credential") == identifier(config):
         try:
             win32cred.CredDelete(config["credential"], win32cred.CRED_TYPE_GENERIC, 0)
-        except OSError as exc:
+        except (OSError, pywintypes.error) as exc:
             if getattr(exc, "winerror", None) != 1168:
                 raise
 

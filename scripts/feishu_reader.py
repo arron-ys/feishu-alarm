@@ -3,23 +3,22 @@
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-from alarm_app.runtime import acquire
 from io import BytesIO
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 
 from PIL import Image
 
-from alarm_app import store
+from alarm_app import devices, store
+from alarm_app.runtime import acquire
 from scripts.reader_page import CHAT, PACKAGE, Page, Stop
 from scripts.reader_history import History
 
-import sys
 from scripts import feishu_foreground
-from alarm_app import devices
 
 fg = vars(feishu_foreground)
 CheckError = fg["CheckError"]
