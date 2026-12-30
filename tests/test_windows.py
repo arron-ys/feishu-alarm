@@ -287,6 +287,11 @@ class ReportTest(Isolated):
             smtp_report.save(config,"SYNTHETIC_SECRET")
             self.assertNotIn("SYNTHETIC_SECRET",json.dumps(smtp_report.account()))
             cred.CredWrite.assert_called_once()
+            saved = cred.CredWrite.call_args.args[0]
+            self.assertIsInstance(saved["CredentialBlob"], str)
+            for blob in ("SYNTHETIC_SECRET", "SYNTHETIC_SECRET".encode("utf-16le")):
+                cred.CredRead.return_value = {**saved, "CredentialBlob": blob}
+                self.assertEqual(smtp_report.credentials()[1], "SYNTHETIC_SECRET")
             self.assertNotEqual(smtp_report.identifier(config),smtp_report.identifier(dict(config,host="other.test")))
 
     def test_text_only_and_missing_credential(self):

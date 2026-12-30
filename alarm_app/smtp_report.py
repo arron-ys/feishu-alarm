@@ -41,7 +41,7 @@ def save(config, secret):
     old = account()
     key = identifier(config)
     win32cred.CredWrite({"Type": win32cred.CRED_TYPE_GENERIC, "TargetName": key,
-                         "UserName": config["sender"], "CredentialBlob": secret.encode("utf-16le"),
+                         "UserName": config["sender"], "CredentialBlob": secret,
                          "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE}, 0)
     try:
         write_json(store.DATA_DIR / "sender.json", {**config, "credential": key})
@@ -73,7 +73,13 @@ def credentials():
     saved = win32cred.CredRead(config["credential"], win32cred.CRED_TYPE_GENERIC, 0)
     if saved["UserName"] != config["sender"]:
         raise ValueError
-    return config, saved["CredentialBlob"].decode("utf-16le")
+    # CredWrite accepts Unicode. CredRead can return the native UTF-16 buffer.
+    value = saved["CredentialBlob"]
+    if isinstance(value, bytes):
+        value = value.decode("utf-16le")
+    if not isinstance(value, str) or not value:
+        raise ValueError
+    return config, value.rstrip("\x00")
 
 
 def build(journal, sender, recipient, subject, body, paths):
